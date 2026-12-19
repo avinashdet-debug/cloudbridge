@@ -56,6 +56,7 @@ mod win {
     }
 
     static TRAY_CTX: OnceLock<TrayContext> = OnceLock::new();
+    static TRAY_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
     fn to_wide(s: &str) -> Vec<u16> {
         OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
@@ -233,6 +234,7 @@ mod win {
             if hwnd.is_null() {
                 return;
             }
+            TRAY_HWND.store(hwnd as isize, std::sync::atomic::Ordering::Relaxed);
 
             let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
             nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
@@ -242,6 +244,7 @@ mod win {
             nid.uCallbackMessage = WM_TRAYICON;
             nid.hIcon = load_tray_icon();
             copy_tip(&mut nid.szTip, "CloudBridge — Download Manager");
+            Shell_NotifyIconW(NIM_DELETE, &nid);
             Shell_NotifyIconW(NIM_ADD, &nid);
 
             let mut msg: MSG = std::mem::zeroed();
@@ -251,6 +254,14 @@ mod win {
             }
         });
     }
+    pub fn remove_tray() {
+        let raw = TRAY_HWND.swap(0, std::sync::atomic::Ordering::Relaxed);
+        if raw != 0 {
+            unsafe {
+                remove_icon(raw as HWND);
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -258,5 +269,13 @@ pub fn spawn_tray(url: String, download_dir: std::path::PathBuf, extension_dir: 
     win::spawn_tray(url, download_dir, extension_dir);
 }
 
+#[cfg(target_os = "windows")]
+pub fn remove_tray() {
+    win::remove_tray();
+}
+
 #[cfg(not(target_os = "windows"))]
 pub fn spawn_tray(_url: String, _download_dir: std::path::PathBuf, _extension_dir: std::path::PathBuf) {}
+
+#[cfg(not(target_os = "windows"))]
+pub fn remove_tray() {}

@@ -345,6 +345,7 @@ pub async fn serve_ui(
             let _ = tokio::signal::ctrl_c().await;
         })
         .await?;
+    crate::tray::remove_tray();
     Ok(())
 }
 
@@ -495,9 +496,54 @@ pub fn open_app_window(url: &str) {
     open_sized_app_window(url, 1280, 820, "app_window");
 }
 
+#[cfg(target_os = "windows")]
+fn focus_existing_app_window() -> bool {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowTextW, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow,
+        SW_RESTORE,
+    };
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        if IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        let mut buf = [0u16; 256];
+        let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        if len <= 0 {
+            return 1;
+        }
+        let title = String::from_utf16_lossy(&buf[..len as usize]);
+        if title.starts_with("CloudBridge — Next-Gen Download Manager") {
+            let found = lparam as *mut isize;
+            *found = hwnd as isize;
+            return 0;
+        }
+        1
+    }
+
+    let mut found: isize = 0;
+    unsafe {
+        EnumWindows(Some(enum_proc), &mut found as *mut isize as LPARAM);
+        if found != 0 {
+            let hwnd = found as HWND;
+            if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
+            SetForegroundWindow(hwnd);
+            return true;
+        }
+    }
+    false
+}
+
 pub fn open_sized_app_window(url: &str, width: u32, height: u32, profile_name: &str) {
     #[cfg(target_os = "windows")]
     {
+        // Reuse existing dashboard window instead of spawning duplicate taskbar icons.
+        if profile_name == "app_window" && focus_existing_app_window() {
+            return;
+        }
         let candidates = [
             r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
             r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",

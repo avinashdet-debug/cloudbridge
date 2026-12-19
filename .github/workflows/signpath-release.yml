@@ -14,12 +14,26 @@ on:
 jobs:
   sign:
     runs-on: windows-latest
-    if: ${{ secrets.SIGNPATH_API_TOKEN != '' && secrets.SIGNPATH_ORGANIZATION_ID != '' }}
     permissions:
       actions: read
       contents: write
     steps:
+      - name: Check SignPath configuration
+        id: check
+        shell: pwsh
+        env:
+          HAS_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+          HAS_ORG: ${{ secrets.SIGNPATH_ORGANIZATION_ID != '' }}
+        run: |
+          if ($env:HAS_TOKEN -eq 'true' -and $env:HAS_ORG -eq 'true') {
+            "enabled=true" >> $env:GITHUB_OUTPUT
+          } else {
+            Write-Host "SignPath secrets not configured yet — skipping signing."
+            "enabled=false" >> $env:GITHUB_OUTPUT
+          }
+
       - name: Submit Windows artifact to SignPath
+        if: steps.check.outputs.enabled == 'true'
         uses: SignPath/github-action-submit-signing-request@v1
         with:
           api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
@@ -31,6 +45,7 @@ jobs:
           output-artifact-directory: signed_out
 
       - name: Upload signed artifact
+        if: steps.check.outputs.enabled == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: cloudbridge-windows-x64-signed

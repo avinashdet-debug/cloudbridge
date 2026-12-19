@@ -14,7 +14,8 @@ mod win {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Shell::{
-        Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+        Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+        NOTIFYICONDATAW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
@@ -254,6 +255,22 @@ mod win {
             }
         });
     }
+    pub fn update_tray_tip(tip: &str) {
+        let raw = TRAY_HWND.load(std::sync::atomic::Ordering::Relaxed);
+        if raw == 0 {
+            return;
+        }
+        unsafe {
+            let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+            nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+            nid.hWnd = raw as HWND;
+            nid.uID = TRAY_UID;
+            nid.uFlags = NIF_TIP;
+            copy_tip(&mut nid.szTip, tip);
+            Shell_NotifyIconW(NIM_MODIFY, &nid);
+        }
+    }
+
     pub fn remove_tray() {
         let raw = TRAY_HWND.swap(0, std::sync::atomic::Ordering::Relaxed);
         if raw != 0 {
@@ -270,12 +287,20 @@ pub fn spawn_tray(url: String, download_dir: std::path::PathBuf, extension_dir: 
 }
 
 #[cfg(target_os = "windows")]
+pub fn update_tray_tip(tip: &str) {
+    win::update_tray_tip(tip);
+}
+
+#[cfg(target_os = "windows")]
 pub fn remove_tray() {
     win::remove_tray();
 }
 
 #[cfg(not(target_os = "windows"))]
 pub fn spawn_tray(_url: String, _download_dir: std::path::PathBuf, _extension_dir: std::path::PathBuf) {}
+
+#[cfg(not(target_os = "windows"))]
+pub fn update_tray_tip(_tip: &str) {}
 
 #[cfg(not(target_os = "windows"))]
 pub fn remove_tray() {}

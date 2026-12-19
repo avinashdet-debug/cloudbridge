@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json
+
+PackageIdentifier: AvinashV.CloudBridge
+PackageVersion: 0.5.0
+InstallerType: inno
+Scope: user
+UpgradeBehavior: install
+InstallerSwitches:
+  Silent: /VERYSILENT /NORESTART
+  SilentWithProgress: /SILENT /NORESTART
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.5.0/CloudBridge-Setup-v0.5.0.exe
+    InstallerSha256: DAEE88AC5CC85A6F29D4E4539DC15B4A7BF529238A3E91D34DDA528061FCDEDB
+ManifestType: installer
+ManifestVersion: 1.9.0

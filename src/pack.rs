@@ -256,3 +256,39 @@ fn read_chunk_from_folder(
     *from_folder += 1;
     Ok(data)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pack_unpack_roundtrip_and_traversal_blocked() {
+        let base = std::env::temp_dir().join(format!("cb_pack_test_{}", uuid::Uuid::new_v4().simple()));
+        let out_chunks = base.join("chunks");
+        let out_unpack = base.join("unpack");
+        let cache = ChunkCache::new(base.join("cache"));
+        std::fs::create_dir_all(&base).unwrap();
+
+        let src = base.join("sample.bin");
+        let payload: Vec<u8> = (0..150_000).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&src, &payload).unwrap();
+
+        let (manifest, _) = pack_file(&src, &out_chunks, 64 * 1024, 3, None, None, None).unwrap();
+        let (reassembled, _, from_folder) =
+            unpack_manifest(&manifest, &out_unpack, Some(&out_chunks), &cache).unwrap();
+        assert!(from_folder > 0);
+        assert_eq!(std::fs::read(reassembled).unwrap(), payload);
+
+        // Traversal attempt in manifest chunk filename must fail cleanly.
+        let mut evil = manifest.clone();
+        evil.chunks[0].file_name = "../../escape.bin".to_string();
+        assert!(unpack_manifest(&evil, &base.join("evil"), Some(&out_chunks), &ChunkCache::new(base.join("cache2"))).is_err());
+
+        // Invalid SHA-256 hash must fail cleanly.
+        let mut bad_hash = manifest;
+        bad_hash.chunks[0].sha256 = "../bad".to_string();
+        assert!(unpack_manifest(&bad_hash, &base.join("badhash"), Some(&out_chunks), &ChunkCache::new(base.join("cache3"))).is_err());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

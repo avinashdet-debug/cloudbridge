@@ -47,7 +47,12 @@ Multi-segment acceleration · Adaptive auto-tuning · Browser extensions · LAN/
 - **Auto-Extract Archives & Completion Actions** *(optional)* — automatically extracts `.zip`/`.tar*` archives (skipped on SHA-256 mismatch) and supports optional Sleep/Shutdown when all queued transfers finish.
 - **Phone Remote Control** *(optional)* — PIN-protected local Wi-Fi web UI (`:8788/remote`) to monitor speed, pause/resume, and queue links from your phone.
 - **Smart Link Grabber & Metalink Support** — extract deduplicated `http(s)` links from pasted text or import `.meta4`/`.metalink` XML with ranked mirrors and SHA-256 digests.
-- **Non-DRM HLS (`.m3u8`) Downloader** — native Rust engine selects the highest-bandwidth variant from unencrypted HLS playlists (MPEG-TS & fMP4 `#EXT-X-MAP`), downloads segments in parallel (up to 16 threads), and merges atomically.
+- **Non-DRM HLS (`.m3u8`) Downloader (Resumable)** — native Rust engine selects the highest-bandwidth variant from unencrypted HLS playlists (MPEG-TS & fMP4 `#EXT-X-MAP`), downloads segments in parallel (up to 16 threads), saves finished segments for resume on pause/error, and merges atomically.
+- **Per-File Speed Limits** — cap or uncap individual downloads live from the Inspector (**Limit**) while keeping your global speed limit independent.
+- **Live System Tray Tooltip** — hover over the tray icon beside the clock to see live progress percentage, active count, and Mbps speed.
+- **Optional BitTorrent / `magnet:` Engine** — compile with `--features torrent` (powered by pure-Rust `librqbit`) for legal, open-source torrents like Linux ISOs and public datasets.
+- **Automated Test Suite** — `cargo test` unit and integration tests run in GitHub Actions CI covering Range integrity, `200 OK` rejection, resumable HLS, Metalink parsing, manifest traversal guards, and Windows filename sanitization.
+- **WinGet & Code Signing Ready** — includes validated WinGet v1.9.0 manifests (`packaging/winget/`) and a SignPath Foundation workflow template (see `packaging/SIGNING_AND_WINGET.md`).
 - **Completion Chime** — optional subtle audio alert and toast notification when a transfer finishes.
 
 ### All-Browser Extension Support

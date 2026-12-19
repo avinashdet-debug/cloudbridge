@@ -24,6 +24,9 @@ jobs:
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@v2
 
+      - name: Run unit & integration tests
+        run: cargo test --locked
+
       - name: Build Windows release binary
         run: cargo build --release
 
@@ -84,6 +87,9 @@ jobs:
 
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@v2
+
+      - name: Run unit & integration tests
+        run: cargo test --locked
 
       - name: Build Linux release binary
         run: cargo build --release

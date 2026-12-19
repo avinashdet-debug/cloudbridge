@@ -490,7 +490,7 @@
   <div class="toolbar">
     <form class="quick-bar" onsubmit="quickDownload(event)">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-      <input id="quickUrl" placeholder="Paste file URL &amp; press Enter…" autocomplete="off" />
+      <input id="quickUrl" placeholder="Paste file URL, HLS .m3u8, or magnet: link &amp; press Enter…" autocomplete="off" />
       <button type="submit" class="btn btn-primary" style="padding:7px 13px">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 5v14M5 12h14"/></svg>
         Download
@@ -621,6 +621,7 @@
         </div>
         <div style="display:flex;gap:6px">
           <button class="btn btn-icon" id="inspToggleBtn" onclick="toggleSelectedJob()">Pause</button>
+          <button class="btn btn-icon" id="inspLimitBtn" onclick="setSelectedLimit()" title="Set per-file speed limit (0 = unlimited)">Limit</button>
           <button class="btn btn-icon" id="inspRefreshUrlBtn" onclick="refreshSelectedUrl()" title="Paste a fresh link if an expiring URL timed out (keeps progress)">Refresh URL</button>
           <button class="btn btn-icon" onclick="openSelectedFolder()">Folder</button>
           <button class="btn btn-icon btn-danger" id="inspDelDiskBtn" onclick="deleteSelectedFromDisk()" title="Delete item and remove file from disk">Delete File</button>
@@ -1282,7 +1283,12 @@ function renderInspector() {
   bar.style.width = `${Math.min(100, job.progress_pct || 0).toFixed(1)}%`;
   bar.className = 'prog-fill ' + (job.status === 'completed' ? 'done' : job.status === 'paused' ? 'paused' : (job.status === 'failed' || job.status === 'cancelled') ? 'failed' : '');
   const toggleBtn = document.getElementById('inspToggleBtn');
+  const limitBtn = document.getElementById('inspLimitBtn');
   const refBtn = document.getElementById('inspRefreshUrlBtn');
+  if (limitBtn) {
+    limitBtn.textContent = job.speed_limit_mbps > 0 ? `Limit: ${job.speed_limit_mbps}M` : 'Limit';
+    limitBtn.style.display = (job.status === 'completed' || job.status === 'cancelled') ? 'none' : 'inline-flex';
+  }
   if (job.status === 'completed' || job.status === 'cancelled') {
     toggleBtn.style.display = 'none';
     if (refBtn) refBtn.style.display = 'none';
@@ -1523,6 +1529,22 @@ async function submitModalBatch() {
   if (d.ok) {
     document.getElementById('mBatchUrls').value = '';
     toast(`Queued ${d.added} URL(s)${d.duplicates ? ` (${d.duplicates} duplicate skipped)` : ''}`);
+    pollJobs();
+  }
+}
+async function setSelectedLimit() {
+  const job = state.jobs.find(j => j.id === state.selectedId);
+  if (!job) return;
+  const raw = prompt(`Per-file speed limit in Mbps for "${job.file_name}" (0 = unlimited):`, String(job.speed_limit_mbps || 0));
+  if (raw == null) return;
+  const val = Math.max(0, parseFloat(raw) || 0);
+  const r = await fetch(`/api/jobs/${job.id}/limit`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ speed_limit_mbps: val })
+  });
+  const d = await r.json();
+  if (d.ok) {
+    toast(d.speed_limit_mbps > 0 ? `Speed capped at ${d.speed_limit_mbps} Mbps for this file` : 'Per-file speed limit removed');
     pollJobs();
   }
 }

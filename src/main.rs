@@ -7,6 +7,7 @@ mod lan;
 mod manifest;
 mod metalink;
 mod pack;
+mod torrent;
 mod tray;
 mod ui;
 

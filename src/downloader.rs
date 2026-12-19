@@ -165,6 +165,7 @@ pub struct DownloadOptions {
     pub headers: RequestHeaders,
     pub expected_sha256: Option<String>,
     pub limiter: Option<Arc<SpeedLimiter>>,
+    pub job_limiter: Option<Arc<SpeedLimiter>>,
 }
 
 impl Default for DownloadOptions {
@@ -180,6 +181,7 @@ impl Default for DownloadOptions {
             headers: RequestHeaders::default(),
             expected_sha256: None,
             limiter: None,
+            job_limiter: None,
         }
     }
 }
@@ -833,6 +835,7 @@ pub async fn download_direct(
         let backoff_secs = opts.retry_backoff_secs.max(1);
         let auto_tune = opts.auto_tune;
         let limiter = opts.limiter.clone();
+        let job_limiter = opts.job_limiter.clone();
         let req_headers = Arc::new(opts.headers.clone());
 
         // Background telemetry sync, periodic state flusher, AND adaptive auto-concurrency tuner!
@@ -923,6 +926,7 @@ pub async fn download_direct(
             let progress = progress.clone();
             let active_target = active_target.clone();
             let limiter = limiter.clone();
+            let job_limiter = job_limiter.clone();
             let req_headers = req_headers.clone();
 
             join_set.spawn(async move {
@@ -1098,6 +1102,15 @@ pub async fn download_direct(
                                             slice.cursor.store(cur + n, Ordering::Release);
 
                                             if let Some(ref lim) = limiter {
+                                                if !lim.throttle(n, progress.as_ref()).await {
+                                                    if progress.as_ref().map(|p| p.is_cancelled()).unwrap_or(false) {
+                                                        anyhow::bail!("{}", CANCELLED_SENTINEL);
+                                                    }
+                                                    slice.set_status("paused");
+                                                    anyhow::bail!("{}", PAUSED_SENTINEL);
+                                                }
+                                            }
+                                            if let Some(ref lim) = job_limiter {
                                                 if !lim.throttle(n, progress.as_ref()).await {
                                                     if progress.as_ref().map(|p| p.is_cancelled()).unwrap_or(false) {
                                                         anyhow::bail!("{}", CANCELLED_SENTINEL);
@@ -1398,6 +1411,17 @@ pub async fn download_direct(
                             existing_len += n;
                             downloaded_now += n;
                             if let Some(ref lim) = opts.limiter {
+                                if !lim.throttle(n, progress.as_ref()).await {
+                                    let _ = file.flush();
+                                    if progress.as_ref().map(|p| p.is_cancelled()).unwrap_or(false) {
+                                        drop(file);
+                                        let _ = std::fs::remove_file(&part_path);
+                                        anyhow::bail!("{}", CANCELLED_SENTINEL);
+                                    }
+                                    anyhow::bail!("{}", PAUSED_SENTINEL);
+                                }
+                            }
+                            if let Some(ref lim) = opts.job_limiter {
                                 if !lim.throttle(n, progress.as_ref()).await {
                                     let _ = file.flush();
                                     if progress.as_ref().map(|p| p.is_cancelled()).unwrap_or(false) {
@@ -1840,4 +1864,145 @@ pub fn summarize_report(report: &DownloadReport) -> String {
         report.chunks_from_lan,
         report.chunks_from_cloud
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        body::Body,
+        extract::Request,
+        http::{header, StatusCode},
+        response::Response,
+        routing::get,
+        Router,
+    };
+
+    #[test]
+    fn content_disposition_and_url_filename_parsing() {
+        assert_eq!(
+            parse_content_disposition_filename("attachment; FILENAME=\"my%20file.zip\"").as_deref(),
+            Some("my file.zip")
+        );
+        assert_eq!(
+            parse_content_disposition_filename(
+                "attachment; filename=fallback.bin; Filename*=UTF-8''hello%20world.mp4"
+            )
+            .as_deref(),
+            Some("hello world.mp4")
+        );
+        assert_eq!(
+            extract_name_from_url("https://example.com/dir/cool%20archive.tar.gz?sig=1#top")
+                .as_deref(),
+            Some("cool archive.tar.gz")
+        );
+    }
+
+    #[tokio::test]
+    async fn parallel_range_verified_and_bad_200_rejected() {
+        let data: Vec<u8> = (0..1_600_000usize).map(|i| (i % 251) as u8).collect();
+        let expected_sha = sha256_bytes(&data);
+        let data_ok = Arc::new(data.clone());
+        let data_bad = Arc::new(data);
+
+        let d1 = data_ok.clone();
+        let d2 = data_bad.clone();
+        let app = Router::new()
+            .route(
+                "/ok.bin",
+                get(move |req: Request| {
+                    let bytes = d1.clone();
+                    async move {
+                        let len = bytes.len();
+                        if let Some(rng) = req.headers().get(header::RANGE).and_then(|v| v.to_str().ok()) {
+                            let spec = rng.strip_prefix("bytes=").unwrap_or("0-");
+                            let mut parts = spec.split('-');
+                            let s: usize = parts.next().unwrap_or("0").parse().unwrap_or(0);
+                            let e: usize = parts
+                                .next()
+                                .filter(|x| !x.is_empty())
+                                .and_then(|x| x.parse().ok())
+                                .unwrap_or(len - 1)
+                                .min(len - 1);
+                            Response::builder()
+                                .status(StatusCode::PARTIAL_CONTENT)
+                                .header(header::CONTENT_RANGE, format!("bytes {}-{}/{}", s, e, len))
+                                .header(header::CONTENT_LENGTH, (e - s + 1).to_string())
+                                .body(Body::from(bytes[s..=e].to_vec()))
+                                .unwrap()
+                        } else {
+                            Response::builder()
+                                .status(StatusCode::OK)
+                                .header(header::ACCEPT_RANGES, "bytes")
+                                .header(header::CONTENT_LENGTH, len.to_string())
+                                .body(Body::from(bytes.as_ref().clone()))
+                                .unwrap()
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/bad200.bin",
+                get(move |req: Request| {
+                    let bytes = d2.clone();
+                    async move {
+                        let len = bytes.len();
+                        let rng = req.headers().get(header::RANGE).and_then(|v| v.to_str().ok());
+                        if rng == Some("bytes=0-0") {
+                            Response::builder()
+                                .status(StatusCode::PARTIAL_CONTENT)
+                                .header(header::CONTENT_RANGE, format!("bytes 0-0/{}", len))
+                                .header(header::CONTENT_LENGTH, "1")
+                                .body(Body::from(vec![bytes[0]]))
+                                .unwrap()
+                        } else {
+                            // Misbehaves by returning 200 OK instead of 206 Partial Content
+                            Response::builder()
+                                .status(StatusCode::OK)
+                                .header(header::CONTENT_LENGTH, len.to_string())
+                                .body(Body::from(bytes.as_ref().clone()))
+                                .unwrap()
+                        }
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let out_dir = std::env::temp_dir().join(format!("cb_dl_test_{}", uuid::Uuid::new_v4().simple()));
+        let client = build_http_client().unwrap();
+        let opts = DownloadOptions {
+            concurrency: 4,
+            auto_tune: false,
+            max_retries: 1,
+            retry_backoff_secs: 1,
+            expected_sha256: Some(expected_sha.clone()),
+            output_name: Some("ok.bin".to_string()),
+            ..Default::default()
+        };
+        let rep = download_direct(&client, &format!("http://{}/ok.bin", addr), &out_dir, &opts, None)
+            .await
+            .unwrap();
+        assert_eq!(rep.hash_status, "verified");
+        assert_eq!(rep.sha256.as_deref(), Some(expected_sha.as_str()));
+        assert_eq!(rep.total_bytes, 1_600_000);
+
+        let bad_opts = DownloadOptions {
+            concurrency: 4,
+            auto_tune: false,
+            max_retries: 0,
+            retry_backoff_secs: 1,
+            output_name: Some("bad200.bin".to_string()),
+            ..Default::default()
+        };
+        let bad_res = download_direct(&client, &format!("http://{}/bad200.bin", addr), &out_dir, &bad_opts, None).await;
+        assert!(bad_res.is_err(), "sub-range HTTP 200 OK must be rejected");
+
+        srv.abort();
+        let _ = std::fs::remove_dir_all(&out_dir);
+    }
 }

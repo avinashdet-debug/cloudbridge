@@ -147,3 +147,37 @@ fn extract_urls(body: &str) -> Vec<String> {
     }
     urls
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_boundaries_entities_mirrors_and_reserved_names() {
+        let sha = "0123456789abcdef".repeat(4);
+        let xml = format!(
+            r#"<metalink><files><file name="CON.txt">
+                <size_bytes>999999</size_bytes>
+                <size>42</size>
+                <hash type="sha-256">{sha}</hash>
+                <urlfoo>https://wrong.example.com/nope</urlfoo>
+                <url>https://m1.example.com/f?a=1&amp;b=2</url>
+                <url>https://m2.example.com/f</url>
+                <url>https://m1.example.com/f?a=1&amp;b=2</url>
+            </file></files></metalink>"#
+        );
+        let entries = parse_metalink(&xml);
+        assert_eq!(entries.len(), 1);
+        let e = &entries[0];
+        assert_eq!(e.file_name, "_CON.txt");
+        assert_eq!(e.size, Some(42));
+        assert_eq!(e.sha256.as_deref(), Some(sha.as_str()));
+        assert_eq!(
+            e.urls,
+            vec![
+                "https://m1.example.com/f?a=1&b=2".to_string(),
+                "https://m2.example.com/f".to_string(),
+            ]
+        );
+    }
+}

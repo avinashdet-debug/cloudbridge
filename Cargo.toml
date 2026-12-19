@@ -11,6 +11,10 @@ readme = "README.md"
 name = "cloudbridge"
 path = "src/main.rs"
 
+[features]
+default = []
+torrent = ["dep:librqbit"]
+
 [dependencies]
 anyhow = "1"
 axum = "0.8"
@@ -19,6 +23,7 @@ clap = { version = "4", features = ["derive"] }
 dirs = "6"
 futures-util = "0.3"
 hex = "0.4"
+librqbit = { version = "9.1.0", default-features = false, features = ["rust-tls"], optional = true }
 local-ip-address = "0.6"
 open = "5"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "gzip", "brotli", "http2"] }

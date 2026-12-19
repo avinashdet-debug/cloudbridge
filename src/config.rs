@@ -275,3 +275,21 @@ impl AppConfig {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schedule_disabled_and_equal_always_allow() {
+        let mut cfg = AppConfig::default();
+        cfg.schedule_enabled = false;
+        assert!(cfg.within_schedule_now());
+        cfg.schedule_enabled = true;
+        cfg.schedule_start = "04:00".to_string();
+        cfg.schedule_end = "04:00".to_string();
+        assert!(cfg.within_schedule_now());
+        cfg.schedule_start = "invalid".to_string();
+        assert!(cfg.within_schedule_now());
+    }
+}

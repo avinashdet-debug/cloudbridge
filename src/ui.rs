@@ -39,6 +39,8 @@ struct UiState {
     handles: Arc<RwLock<HashMap<String, ProgressHandle>>>,
     /// Session headers kept strictly in memory (never written to jobs.json on disk).
     session_headers: Arc<RwLock<HashMap<String, RequestHeaders>>>,
+    /// Optional per-job speed limiters (0.0 Mbps = follow global limiter only).
+    per_job_limiters: Arc<RwLock<HashMap<String, Arc<SpeedLimiter>>>>,
     /// Temporary download confirmation dialogs waiting for user "Start Download".
     pending: Arc<RwLock<HashMap<String, PendingDownload>>>,
     port: u16,
@@ -89,6 +91,8 @@ pub struct TrackedJob {
     pub auto_tune: bool,
     #[serde(default)]
     pub tuning_note: String,
+    #[serde(default)]
+    pub speed_limit_mbps: f64,
     pub resumable: bool,
     pub source: String, // "app" | "chrome" | "cloud"
     pub lan_peer: Option<String>,
@@ -128,7 +132,14 @@ struct DirectFetchReq {
     scheduled: Option<bool>,
     #[serde(default)]
     confirm: Option<bool>,
+    #[serde(default)]
+    speed_limit_mbps: Option<f64>,
     source: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct JobLimitReq {
+    speed_limit_mbps: f64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -244,6 +255,7 @@ pub async fn serve_ui(
         jobs: Arc::new(RwLock::new(initial_jobs)),
         handles: Arc::new(RwLock::new(HashMap::new())),
         session_headers: Arc::new(RwLock::new(HashMap::new())),
+        per_job_limiters: Arc::new(RwLock::new(HashMap::new())),
         pending: Arc::new(RwLock::new(HashMap::new())),
         port,
     };
@@ -303,6 +315,7 @@ pub async fn serve_ui(
         .route("/api/jobs/bulk", post(api_jobs_bulk))
         .route("/api/jobs/{id}/pause", post(api_job_pause))
         .route("/api/jobs/{id}/resume", post(api_job_resume))
+        .route("/api/jobs/{id}/limit", post(api_job_limit))
         .route("/api/jobs/{id}/update-url", post(api_job_update_url))
         .route("/api/jobs/{id}/verify", post(api_job_verify))
         .route("/api/jobs/{id}/open-folder", post(api_job_open_folder))
@@ -402,9 +415,34 @@ fn resolve_save_dir(cfg: &AppConfig, category: &str) -> PathBuf {
 
 fn spawn_scheduler_and_resume_watcher(state: UiState) {
     tokio::spawn(async move {
-        let mut tick = tokio::time::interval(std::time::Duration::from_secs(5));
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
+        let mut last_tip = String::new();
         loop {
             tick.tick().await;
+            {
+                let list = state.jobs.read().await;
+                let running: Vec<&TrackedJob> = list.iter().filter(|j| j.status == "running").collect();
+                let tip = if running.is_empty() {
+                    "CloudBridge — Ready".to_string()
+                } else if running.len() == 1 {
+                    let j = running[0];
+                    format!(
+                        "CloudBridge — {:.0}% · {:.1} Mbps",
+                        j.progress_pct, j.speed_mbps
+                    )
+                } else {
+                    let spd: f64 = running.iter().map(|j| j.speed_mbps).sum();
+                    format!(
+                        "CloudBridge — {} active · {:.1} Mbps",
+                        running.len(),
+                        spd
+                    )
+                };
+                if tip != last_tip {
+                    crate::tray::update_tray_tip(&tip);
+                    last_tip = tip;
+                }
+            }
             let cfg = state.cfg.read().await.clone();
             let in_window = cfg.within_schedule_now();
 
@@ -741,6 +779,7 @@ async fn api_status(State(state): State<UiState>) -> Json<serde_json::Value> {
         "remote_url": detect_lan_remote_url(state.port),
         "github_repo": cfg.github.repo,
         "github_token_configured": cfg.github_token().is_some(),
+        "torrent_enabled": crate::torrent::torrent_engine_enabled(),
         "endpoints": cfg.endpoints,
         "cache": cache_stats,
         "manifests": manifests,
@@ -990,8 +1029,35 @@ async fn spawn_direct_job(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .map(str::to_string)
-        .unwrap_or_else(|| guess_name_from_url(&url));
+        .unwrap_or_else(|| {
+            if crate::torrent::is_magnet_or_torrent(&url) {
+                crate::torrent::guess_magnet_name(&url)
+            } else {
+                guess_name_from_url(&url)
+            }
+        });
     let category = classify_category(&initial_name, None);
+
+    let job_limiter = {
+        let existing_lim = { state.per_job_limiters.read().await.get(&id).cloned() };
+        if let Some(l) = existing_lim {
+            l
+        } else {
+            let saved_cap = {
+                state
+                    .jobs
+                    .read()
+                    .await
+                    .iter()
+                    .find(|j| j.id == id)
+                    .map(|j| j.speed_limit_mbps)
+                    .unwrap_or(0.0)
+            };
+            let lim = SpeedLimiter::new(saved_cap);
+            state.per_job_limiters.write().await.insert(id.clone(), lim.clone());
+            lim
+        }
+    };
 
     {
         let mut list = state.jobs.write().await;
@@ -1033,6 +1099,7 @@ async fn spawn_direct_job(
                     } else {
                         format!("Manual: {} threads", concurrency)
                     },
+                    speed_limit_mbps: 0.0,
                     resumable: true,
                     source,
                     lan_peer: None,
@@ -1139,6 +1206,7 @@ async fn spawn_direct_job(
         headers,
         expected_sha256,
         limiter: Some(state.limiter.clone()),
+        job_limiter: Some(job_limiter.clone()),
     };
 
     let target_dir = {
@@ -1146,13 +1214,21 @@ async fn spawn_direct_job(
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .map(str::to_string)
-            .unwrap_or_else(|| guess_name_from_url(&url));
+            .unwrap_or_else(|| {
+                if crate::torrent::is_magnet_or_torrent(&url) {
+                    crate::torrent::guess_magnet_name(&url)
+                } else {
+                    guess_name_from_url(&url)
+                }
+            });
         let cat = classify_category(&name_for_cat, None);
         resolve_save_dir(&cfg, &cat)
     };
 
     tokio::spawn(async move {
-        let res = if crate::hls::is_hls_url(&url) {
+        let res = if crate::torrent::is_magnet_or_torrent(&url) {
+            crate::torrent::download_torrent(&url, &target_dir, Some(progress.clone())).await
+        } else if crate::hls::is_hls_url(&url) {
             crate::hls::download_hls(
                 &state.client,
                 &url,
@@ -1161,6 +1237,8 @@ async fn spawn_direct_job(
                 concurrency,
                 max_retries,
                 &hls_headers,
+                Some(state.limiter.clone()),
+                Some(job_limiter.clone()),
                 Some(progress.clone()),
             )
             .await
@@ -1281,10 +1359,20 @@ async fn handle_add_direct(
             Json(serde_json::json!({ "ok": false, "error": "URL is required" })),
         );
     }
-    if !trimmed_url.starts_with("http://") && !trimmed_url.starts_with("https://") {
+    let is_magnet = crate::torrent::is_magnet_or_torrent(&trimmed_url);
+    if is_magnet && !crate::torrent::torrent_engine_enabled() {
         return (
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "ok": false, "error": "Enter a valid http/https URL" })),
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "BitTorrent/magnet support is optional — rebuild with: cargo build --release --features torrent"
+            })),
+        );
+    }
+    if !is_magnet && !trimmed_url.starts_with("http://") && !trimmed_url.starts_with("https://") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "Enter a valid http/https URL or magnet: link" })),
         );
     }
     if crate::hls::is_hls_url(&trimmed_url) && crate::hls::is_restricted_host(&trimmed_url) {
@@ -1444,6 +1532,7 @@ async fn handle_add_direct(
                 concurrency,
                 auto_tune,
                 tuning_note: note.clone(),
+                speed_limit_mbps: req.speed_limit_mbps.unwrap_or(0.0).max(0.0),
                 resumable: true,
                 source,
                 lan_peer: None,
@@ -1462,8 +1551,22 @@ async fn handle_add_direct(
         );
     }
 
+    let requested_limit = req.speed_limit_mbps.unwrap_or(0.0);
+    let safe_limit = if requested_limit.is_finite() && requested_limit > 0.0 {
+        requested_limit.min(10000.0)
+    } else {
+        0.0
+    };
+    if safe_limit > 0.0 {
+        state
+            .per_job_limiters
+            .write()
+            .await
+            .insert(id.clone(), SpeedLimiter::new(safe_limit));
+    }
+
     spawn_direct_job(
-        state,
+        state.clone(),
         id.clone(),
         trimmed_url,
         req.output_name.filter(|s| !s.trim().is_empty()),
@@ -1475,6 +1578,14 @@ async fn handle_add_direct(
         source,
     )
     .await;
+    if safe_limit > 0.0 {
+        let mut list = state.jobs.write().await;
+        if let Some(j) = list.iter_mut().find(|j| j.id == id) {
+            j.speed_limit_mbps = safe_limit;
+        }
+        drop(list);
+        persist_jobs(&state).await;
+    }
 
     (
         StatusCode::ACCEPTED,
@@ -1502,10 +1613,20 @@ async fn api_extension_add(
                 Json(serde_json::json!({ "ok": false, "error": "URL is required" })),
             );
         }
-        if !trimmed_url.starts_with("http://") && !trimmed_url.starts_with("https://") {
+        let is_magnet = crate::torrent::is_magnet_or_torrent(&trimmed_url);
+    if is_magnet && !crate::torrent::torrent_engine_enabled() {
         return (
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "ok": false, "error": "Enter a valid http/https URL" })),
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "BitTorrent/magnet support is optional — rebuild with: cargo build --release --features torrent"
+            })),
+        );
+    }
+    if !is_magnet && !trimmed_url.starts_with("http://") && !trimmed_url.starts_with("https://") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "Enter a valid http/https URL or magnet: link" })),
         );
     }
     if crate::hls::is_hls_url(&trimmed_url) && crate::hls::is_restricted_host(&trimmed_url) {
@@ -1722,6 +1843,7 @@ async fn api_pending_start(
         headers: Some(p.headers),
         scheduled: req.scheduled,
         confirm: Some(false),
+        speed_limit_mbps: None,
         source: Some(p.source),
     };
     let port = state.port;
@@ -1779,6 +1901,7 @@ async fn api_pull(
                 concurrency: conc,
                 auto_tune: false,
                 tuning_note: "Manifest verified pull".to_string(),
+                speed_limit_mbps: 0.0,
                 resumable: true,
                 source: "cloud".to_string(),
                 lan_peer: lan_peer.clone(),
@@ -1850,6 +1973,7 @@ async fn api_pull(
         headers: RequestHeaders::default(),
         expected_sha256: None,
         limiter: Some(state.limiter.clone()),
+        job_limiter: None,
     };
     let manifest_src = req.manifest.trim().to_string();
     let id_task = id.clone();
@@ -2044,16 +2168,23 @@ async fn api_job_delete(
     if let Some(h) = state.handles.read().await.get(&id) {
         h.cancelled.store(true, Ordering::Relaxed);
     }
-    let removed_path = {
+    let removed = {
         let mut jobs = state.jobs.write().await;
-        let path = jobs.iter().find(|j| j.id == id).map(|j| j.save_path.clone());
+        let info = jobs
+            .iter()
+            .find(|j| j.id == id)
+            .map(|j| (j.save_path.clone(), j.target.clone(), j.file_name.clone()));
         jobs.retain(|j| j.id != id);
-        path
+        info
     };
     let mut deleted_file = false;
-    if q.delete_file {
-        if let Some(sp) = removed_path {
-            let p = PathBuf::from(&sp);
+    if let Some((sp, tgt, fname)) = removed {
+        let p = PathBuf::from(&sp);
+        if crate::hls::is_hls_url(&tgt) {
+            let parent = p.parent().unwrap_or_else(|| std::path::Path::new("."));
+            crate::hls::cleanup_hls_resume_dir(parent, &tgt, &fname);
+        }
+        if q.delete_file {
             if p.is_file() && std::fs::remove_file(&p).is_ok() {
                 deleted_file = true;
             }
@@ -2064,6 +2195,7 @@ async fn api_job_delete(
         }
     }
     state.session_headers.write().await.remove(&id);
+    state.per_job_limiters.write().await.remove(&id);
     persist_jobs(&state).await;
     (
         StatusCode::OK,
@@ -2209,6 +2341,7 @@ async fn api_fetch_metalink(
             headers: None,
             scheduled: req.scheduled,
             confirm: Some(false),
+            speed_limit_mbps: None,
             source: Some("cloud".to_string()),
         };
         let (_st, json) = handle_add_direct(state.clone(), sub, "cloud").await;
@@ -2245,6 +2378,7 @@ async fn api_fetch_batch(
             headers: None,
             scheduled: req.scheduled,
             confirm: Some(false),
+            speed_limit_mbps: None,
             source: Some("app".to_string()),
         };
         let (_st, json) = handle_add_direct(state.clone(), sub, "app").await;
@@ -2257,6 +2391,45 @@ async fn api_fetch_batch(
     (
         StatusCode::ACCEPTED,
         Json(serde_json::json!({ "ok": true, "added": added, "duplicates": duplicates })),
+    )
+}
+
+async fn api_job_limit(
+    State(state): State<UiState>,
+    Path(id): Path<String>,
+    Json(req): Json<JobLimitReq>,
+) -> impl IntoResponse {
+    let safe = if req.speed_limit_mbps.is_finite() && req.speed_limit_mbps > 0.0 {
+        req.speed_limit_mbps.min(10000.0)
+    } else {
+        0.0
+    };
+    let found = {
+        let mut list = state.jobs.write().await;
+        if let Some(j) = list.iter_mut().find(|j| j.id == id) {
+            j.speed_limit_mbps = safe;
+            true
+        } else {
+            false
+        }
+    };
+    if !found {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "ok": false, "error": "job not found" })),
+        );
+    }
+    let mut map = state.per_job_limiters.write().await;
+    if let Some(lim) = map.get(&id) {
+        lim.set_limit_mbps(safe);
+    } else {
+        map.insert(id, SpeedLimiter::new(safe));
+    }
+    drop(map);
+    persist_jobs(&state).await;
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "ok": true, "speed_limit_mbps": safe })),
     )
 }
 

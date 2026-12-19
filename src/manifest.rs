@@ -221,3 +221,40 @@ pub fn sanitize_filename(name: &str) -> String {
         trimmed.to_string()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_handles_reserved_and_invalid_chars() {
+        assert_eq!(sanitize_filename("CON"), "_CON");
+        assert_eq!(sanitize_filename("con.txt"), "_con.txt");
+        assert_eq!(sanitize_filename("NUL"), "_NUL");
+        assert_eq!(sanitize_filename("LPT1.log"), "_LPT1.log");
+        assert_eq!(sanitize_filename("a/b\\c:d*e?f\"g<h>i|j"), "a_b_c_d_e_f_g_h_i_j");
+        assert_eq!(sanitize_filename("   ...   "), "download.bin");
+        assert_eq!(sanitize_filename("normal_file.zip"), "normal_file.zip");
+    }
+
+    #[test]
+    fn safe_rel_filename_blocks_traversal() {
+        assert!(is_safe_rel_filename("chunk_001.cbchunk"));
+        assert!(!is_safe_rel_filename(""));
+        assert!(!is_safe_rel_filename("../secret.bin"));
+        assert!(!is_safe_rel_filename("sub/file.bin"));
+        assert!(!is_safe_rel_filename("sub\\file.bin"));
+        assert!(!is_safe_rel_filename("C:evil.bin"));
+        assert!(!is_safe_rel_filename("bad\0name"));
+    }
+
+    #[test]
+    fn sha256_validation_and_percent_decode() {
+        let valid = "a".repeat(64);
+        assert!(is_valid_sha256(&valid));
+        assert!(!is_valid_sha256(&"a".repeat(63)));
+        assert!(!is_valid_sha256(&"z".repeat(64)));
+        assert_eq!(percent_decode("hello%20world%21.mp4"), "hello world!.mp4");
+        assert_eq!(percent_decode("bad%ZZ"), "bad%ZZ");
+    }
+}

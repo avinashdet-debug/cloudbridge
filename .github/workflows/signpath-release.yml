@@ -1,0 +1,37 @@
+# SignPath Foundation free open-source code signing workflow template.
+# This workflow runs ONLY when manually dispatched after SignPath approves your project
+# and you add SIGNPATH_API_TOKEN, SIGNPATH_ORGANIZATION_ID, and SIGNPATH_PROJECT_SLUG secrets.
+name: SignPath Release Signing
+
+on:
+  workflow_dispatch:
+    inputs:
+      artifact_run_id:
+        description: "GitHub Actions run ID containing cloudbridge-windows-x64 artifact"
+        required: true
+        type: string
+
+jobs:
+  sign:
+    runs-on: windows-latest
+    if: ${{ secrets.SIGNPATH_API_TOKEN != '' && secrets.SIGNPATH_ORGANIZATION_ID != '' }}
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Submit Windows artifact to SignPath
+        uses: SignPath/github-action-submit-signing-request@v1
+        with:
+          api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
+          organization-id: '${{ secrets.SIGNPATH_ORGANIZATION_ID }}'
+          project-slug: '${{ vars.SIGNPATH_PROJECT_SLUG || ''cloudbridge'' }}'
+          signing-policy-slug: 'release-signing'
+          github-artifact-id: '${{ inputs.artifact_run_id }}'
+          wait-for-completion: true
+          output-artifact-directory: signed_out
+
+      - name: Upload signed artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cloudbridge-windows-x64-signed
+          path: signed_out/*

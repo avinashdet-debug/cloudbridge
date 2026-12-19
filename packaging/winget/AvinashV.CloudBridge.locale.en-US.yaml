@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
+
+PackageIdentifier: AvinashV.CloudBridge
+PackageVersion: 0.5.0
+PackageLocale: en-US
+Publisher: Avinash V
+PublisherUrl: https://github.com/avinashdet-debug/cloudbridge
+PublisherSupportUrl: https://github.com/avinashdet-debug/cloudbridge/issues
+PackageName: CloudBridge
+PackageUrl: https://github.com/avinashdet-debug/cloudbridge
+License: MIT
+LicenseUrl: https://github.com/avinashdet-debug/cloudbridge/blob/main/LICENSE
+ShortDescription: High-speed, open-source Windows download manager written in Rust.
+Description: >-
+  CloudBridge is a lightweight, privacy-first, open-source download manager written in Rust.
+  Features adaptive multi-segment acceleration (1-32 threads), dynamic work-stealing,
+  multi-mirror racing, resumable non-DRM HLS (.m3u8) downloads, per-file speed limits,
+  Metalink import, SHA-256 verification, Smart Link Grabber, Phone Remote, LAN chunk sharing,
+  and Chromium/Firefox browser extensions.
+Tags:
+  - download-manager
+  - downloader
+  - rust
+  - open-source
+  - hls
+  - metalink
+ReleaseNotesUrl: https://github.com/avinashdet-debug/cloudbridge/releases/tag/v0.5.0
+ManifestType: defaultLocale
+ManifestVersion: 1.9.0

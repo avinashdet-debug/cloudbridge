@@ -690,16 +690,21 @@
 
     <div id="paneBatch" style="display:none">
       <div class="field">
-        <label for="mBatchUrls">Paste Multiple URLs (one per line)</label>
-        <textarea id="mBatchUrls" rows="6" style="width:100%;padding:9px 11px;border-radius:9px;border:1px solid var(--border);background:#080d18;color:var(--text);font:inherit;resize:vertical" placeholder="https://example.com/file1.zip&#10;https://example.com/file2.iso"></textarea>
+        <label for="mBatchUrls">Smart Link Grabber (paste URLs, webpage text, or Metalink XML)</label>
+        <textarea id="mBatchUrls" rows="5" style="width:100%;padding:9px 11px;border-radius:9px;border:1px solid var(--border);background:#080d18;color:var(--text);font:inherit;resize:vertical" placeholder="Paste any text containing links, URLs (one per line), or .meta4/.metalink XML…"></textarea>
       </div>
+      <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+        <button class="btn" type="button" onclick="grabLinksFromText()">Extract Links</button>
+        <button class="btn" type="button" onclick="submitMetalink()">Import Metalink (.meta4)</button>
+        <label class="btn" style="cursor:pointer">Import .txt<input type="file" id="mBatchFile" accept=".txt,.meta4,.metalink,.xml" onchange="loadBatchFile(event)" style="display:none" /></label>
+      </div>
+      <div id="grabPreview" style="margin-top:8px;max-height:110px;overflow:auto;font-size:11.5px;color:var(--muted)"></div>
       <div class="row2">
-        <div class="field"><label for="mBatchFile">Or Import .txt URL List</label><input type="file" id="mBatchFile" accept=".txt" onchange="loadBatchFile(event)" /></div>
-        <div class="field"><label for="mBatchConc">Max Threads / File</label><input id="mBatchConc" type="number" min="1" max="32" value="16" /></div>
-      </div>
-      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
-        <button class="btn" onclick="closeModal('addModal')">Cancel</button>
-        <button class="btn btn-primary" onclick="submitModalBatch()">Queue All URLs</button>
+        <div class="field"><label for="mBatchConc">Max Threads / File</label><input type="number" id="mBatchConc" min="1" max="32" value="16" /></div>
+        <div class="field" style="display:flex;align-items:flex-end;justify-content:flex-end;gap:8px">
+          <button class="btn" onclick="closeModal('addModal')">Cancel</button>
+          <button class="btn btn-primary" onclick="submitModalBatch()">Queue All URLs</button>
+        </div>
       </div>
     </div>
 
@@ -812,8 +817,17 @@
       </div>
       <div class="field" style="display:flex;flex-direction:column;justify-content:flex-end;gap:6px;padding-bottom:4px">
         <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin:0"><input type="checkbox" id="sCatFolders" /> Auto-sort category folders</label>
+        <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin:0"><input type="checkbox" id="sAutoExtract" /> Auto-extract .zip / .tar archives</label>
         <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin:0"><input type="checkbox" id="sNotifySound" checked /> Chime on completion</label>
       </div>
+    </div>
+    <div class="field">
+      <label for="sOnComplete">When All Downloads Finish</label>
+      <select id="sOnComplete">
+        <option value="none">Do nothing</option>
+        <option value="sleep">Put PC to Sleep</option>
+        <option value="shutdown">Shut down PC (60s delay)</option>
+      </select>
     </div>
     <div style="display:flex;gap:16px;margin-top:12px;font-size:12.5px;color:var(--muted);flex-wrap:wrap">
       <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="sAutoConc" checked /> Adaptive Auto-Concurrency</label>
@@ -824,6 +838,15 @@
     <div class="row2">
       <div class="field"><label for="sSchedStart">Start Time (local)</label><input id="sSchedStart" type="time" value="01:00" /></div>
       <div class="field"><label for="sSchedEnd">End Time (local)</label><input id="sSchedEnd" type="time" value="06:00" /></div>
+    </div>
+    <hr style="border:0;border-top:1px solid var(--border);margin:14px 0" />
+    <label style="display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;cursor:pointer"><input type="checkbox" id="sRemoteEn" /> Phone Remote Control (Local Wi-Fi · PIN Protected)</label>
+    <div id="remoteInfoBox" style="display:none;margin-top:8px;padding:9px 11px;border-radius:9px;background:rgba(56,189,248,0.08);border:1px solid rgba(56,189,248,0.25);font-size:11.5px">
+      <div>Open on your phone (same Wi-Fi): <strong style="color:var(--cyan)" id="sRemoteUrl">—</strong></div>
+      <div style="margin-top:4px;display:flex;align-items:center;gap:8px">
+        <span>Pairing PIN: <strong style="color:var(--emerald);letter-spacing:1.5px;font-size:13px" id="sRemotePin">—</strong></span>
+        <button class="btn btn-icon" type="button" onclick="regenRemotePin()">New PIN</button>
+      </div>
     </div>
     <hr style="border:0;border-top:1px solid var(--border);margin:14px 0" />
     <div style="font-size:12.5px;font-weight:600;margin-bottom:2px">Free Cloud Backends (Optional)</div>
@@ -1365,7 +1388,14 @@ async function openSettingsModal() {
     document.getElementById('sLimit').value = s.speed_limit_mbps || 0;
     document.getElementById('sMaxActive').value = s.max_active_downloads || 3;
     document.getElementById('sCatFolders').checked = !!s.category_folders;
+    document.getElementById('sAutoExtract').checked = !!s.auto_extract;
     document.getElementById('sNotifySound').checked = s.notify_sound !== false;
+    document.getElementById('sOnComplete').value = s.on_complete_action || 'none';
+    document.getElementById('sRemoteEn').checked = !!s.remote_enabled;
+    const rb = document.getElementById('remoteInfoBox');
+    rb.style.display = s.remote_enabled ? 'block' : 'none';
+    document.getElementById('sRemoteUrl').textContent = s.remote_url || 'http://<your-pc-ip>:8788/remote';
+    document.getElementById('sRemotePin').textContent = s.remote_pin || '(save to generate)';
     document.getElementById('sAutoConc').checked = !!s.auto_concurrency;
     document.getElementById('sAutoResume').checked = !!s.auto_resume_online;
     document.getElementById('sSchedEn').checked = !!s.schedule_enabled;
@@ -1385,7 +1415,10 @@ async function saveSettings() {
     speed_limit_mbps: parseFloat(document.getElementById('sLimit').value || '0'),
     max_active_downloads: parseInt(document.getElementById('sMaxActive').value || '3', 10),
     category_folders: document.getElementById('sCatFolders').checked,
+    auto_extract: document.getElementById('sAutoExtract').checked,
     notify_sound: document.getElementById('sNotifySound').checked,
+    on_complete_action: document.getElementById('sOnComplete').value || 'none',
+    remote_enabled: document.getElementById('sRemoteEn').checked,
     auto_concurrency: document.getElementById('sAutoConc').checked,
     auto_resume_online: document.getElementById('sAutoResume').checked,
     schedule_enabled: document.getElementById('sSchedEn').checked,
@@ -1409,6 +1442,52 @@ async function saveSettings() {
   }
 }
 
+async function regenRemotePin() {
+  const r = await fetch('/api/settings', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ remote_enabled: true, remote_regenerate_pin: true })
+  });
+  const d = await r.json();
+  if (d.ok) {
+    document.getElementById('sRemotePin').textContent = d.remote_pin || '—';
+    document.getElementById('sRemoteUrl').textContent = d.remote_url || '—';
+    document.getElementById('remoteInfoBox').style.display = 'block';
+    toast('Generated new pairing PIN');
+  }
+}
+async function grabLinksFromText() {
+  const text = document.getElementById('mBatchUrls').value || '';
+  if (!text.trim()) return toast('Paste some text containing links first');
+  const r = await fetch('/api/grab-links', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text })
+  });
+  const d = await r.json();
+  const links = d.links || [];
+  if (!links.length) return toast('No http/https links found');
+  document.getElementById('mBatchUrls').value = links.map(l => l.url).join('\n');
+  document.getElementById('grabPreview').innerHTML = `Found <strong style="color:var(--emerald)">${links.length}</strong> unique link(s): ` +
+    links.slice(0, 6).map(l => esc(l.name)).join(', ') + (links.length > 6 ? '…' : '');
+}
+async function submitMetalink() {
+  const source = (document.getElementById('mBatchUrls').value || '').trim();
+  if (!source) return toast('Paste a .meta4/.metalink URL or XML first');
+  const concurrency = parseInt(document.getElementById('mBatchConc').value || '16', 10);
+  const r = await fetch('/api/fetch/metalink', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ source, concurrency, auto_tune: true })
+  });
+  const d = await r.json();
+  if (d.ok) {
+    closeModal('addModal');
+    document.getElementById('mBatchUrls').value = '';
+    document.getElementById('grabPreview').innerHTML = '';
+    toast(`Imported ${d.added} Metalink file(s) with mirrors & SHA-256!`);
+    pollJobs();
+  } else {
+    toast(d.error || 'Invalid Metalink');
+  }
+}
 function loadBatchFile(e) {
   const file = e.target.files?.[0];
   if (!file) return;

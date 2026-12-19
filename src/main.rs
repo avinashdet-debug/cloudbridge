@@ -4,6 +4,7 @@ mod config;
 mod downloader;
 mod lan;
 mod manifest;
+mod metalink;
 mod pack;
 mod tray;
 mod ui;

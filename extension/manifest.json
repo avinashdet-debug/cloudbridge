@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "CloudBridge Downloader",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "Session-aware download capture, Download File Info popup, floating download button over direct videos, large-file sniffer badge, and multi-thread CloudBridge routing.",
   "permissions": [
     "downloads",

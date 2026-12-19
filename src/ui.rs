@@ -159,6 +159,10 @@ struct SettingsUpdateReq {
     max_active_downloads: Option<usize>,
     category_folders: Option<bool>,
     notify_sound: Option<bool>,
+    auto_extract: Option<bool>,
+    on_complete_action: Option<String>,
+    remote_enabled: Option<bool>,
+    remote_regenerate_pin: Option<bool>,
     github_repo: Option<String>,
     r2_public_url: Option<String>,
     oracle_peer_url: Option<String>,
@@ -167,6 +171,20 @@ struct SettingsUpdateReq {
 #[derive(Debug, Deserialize)]
 struct BatchFetchReq {
     urls: Vec<String>,
+    concurrency: Option<usize>,
+    auto_tune: Option<bool>,
+    scheduled: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GrabLinksReq {
+    text: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct MetalinkReq {
+    /// Either an HTTP(S) URL to a .meta4/.metalink file or raw XML content.
+    source: String,
     concurrency: Option<usize>,
     auto_tune: Option<bool>,
     scheduled: Option<bool>,
@@ -232,16 +250,42 @@ pub async fn serve_ui(
     // Background scheduler + Wi-Fi reconnect auto-resume loop.
     spawn_scheduler_and_resume_watcher(state.clone());
 
+    // Optional PIN-protected phone remote control listener on port + 1 (0.0.0.0).
+    let remote_state = state.clone();
+    let remote_port = port.saturating_add(1);
+    tokio::spawn(async move {
+        let app = Router::new()
+            .route("/", get(remote_html))
+            .route("/remote", get(remote_html))
+            .route("/api/jobs", get(api_jobs))
+            .route("/api/fetch", post(api_fetch))
+            .route("/api/jobs/pause-all", post(api_jobs_pause_all))
+            .route("/api/jobs/resume-all", post(api_jobs_resume_all))
+            .route("/api/jobs/{id}/pause", post(api_job_pause))
+            .route("/api/jobs/{id}/resume", post(api_job_resume))
+            .layer(middleware::from_fn_with_state(
+                remote_state.clone(),
+                remote_auth_middleware,
+            ))
+            .with_state(remote_state);
+        if let Ok(listener) = tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], remote_port))).await {
+            let _ = axum::serve(listener, app).await;
+        }
+    });
+
     let app = Router::new()
         .route("/", get(index_html))
         .route("/confirm", get(confirm_html))
+        .route("/remote", get(remote_html))
         .route("/api/health", get(api_health))
         .route("/api/status", get(api_status))
         .route("/api/settings", get(api_settings_get).post(api_settings_set))
         .route("/api/probe", post(api_probe))
         .route("/api/bench", post(api_bench))
+        .route("/api/grab-links", post(api_grab_links))
         .route("/api/fetch", post(api_fetch))
         .route("/api/fetch/batch", post(api_fetch_batch))
+        .route("/api/fetch/metalink", post(api_fetch_metalink))
         .route("/api/extension/add", post(api_extension_add))
         .route("/api/pending/{id}", get(api_pending_get).delete(api_pending_delete))
         .route("/api/pending/{id}/probe", post(api_pending_probe))
@@ -553,6 +597,48 @@ async fn confirm_html() -> Html<&'static str> {
     Html(include_str!("confirm.html"))
 }
 
+async fn remote_html() -> Html<&'static str> {
+    Html(include_str!("remote.html"))
+}
+
+fn generate_pin() -> String {
+    let n = (Uuid::new_v4().as_u128() % 900_000) + 100_000;
+    format!("{:06}", n)
+}
+
+fn detect_lan_remote_url(port: u16) -> Option<String> {
+    local_ip_address::local_ip()
+        .ok()
+        .map(|ip| format!("http://{}:{}/remote", ip, port.saturating_add(1)))
+}
+
+async fn remote_auth_middleware(
+    State(state): State<UiState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let cfg = state.cfg.read().await;
+    if !cfg.remote_enabled {
+        return (StatusCode::FORBIDDEN, "Phone remote is disabled in CloudBridge Settings").into_response();
+    }
+    let path = req.uri().path();
+    if path == "/" || path == "/remote" {
+        drop(cfg);
+        return next.run(req).await;
+    }
+    let provided = req
+        .headers()
+        .get("x-cloudbridge-pin")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .trim();
+    if cfg.remote_pin.is_empty() || provided != cfg.remote_pin {
+        return (StatusCode::UNAUTHORIZED, "Invalid pairing PIN").into_response();
+    }
+    drop(cfg);
+    next.run(req).await
+}
+
 async fn api_open_app(State(state): State<UiState>) -> Json<serde_json::Value> {
     let url = format!("http://127.0.0.1:{}", state.port);
     open_app_window(&url);
@@ -586,6 +672,11 @@ async fn api_status(State(state): State<UiState>) -> Json<serde_json::Value> {
         "max_active_downloads": cfg.max_active_downloads,
         "category_folders": cfg.category_folders,
         "notify_sound": cfg.notify_sound,
+        "auto_extract": cfg.auto_extract,
+        "on_complete_action": cfg.on_complete_action,
+        "remote_enabled": cfg.remote_enabled,
+        "remote_pin": cfg.remote_pin,
+        "remote_url": detect_lan_remote_url(state.port),
         "github_repo": cfg.github.repo,
         "github_token_configured": cfg.github_token().is_some(),
         "endpoints": cfg.endpoints,
@@ -609,6 +700,11 @@ async fn api_settings_get(State(state): State<UiState>) -> Json<serde_json::Valu
         "max_active_downloads": cfg.max_active_downloads,
         "category_folders": cfg.category_folders,
         "notify_sound": cfg.notify_sound,
+        "auto_extract": cfg.auto_extract,
+        "on_complete_action": cfg.on_complete_action,
+        "remote_enabled": cfg.remote_enabled,
+        "remote_pin": cfg.remote_pin,
+        "remote_url": detect_lan_remote_url(state.port),
         "github_repo": cfg.github.repo,
         "r2_public_url": cfg.r2_public_url,
         "oracle_peer_url": cfg.oracle_peer_url,
@@ -668,6 +764,25 @@ async fn api_settings_set(
         if let Some(ns) = req.notify_sound {
             cfg.notify_sound = ns;
         }
+        if let Some(ae) = req.auto_extract {
+            cfg.auto_extract = ae;
+        }
+        if let Some(oc) = req.on_complete_action {
+            let v = oc.trim().to_ascii_lowercase();
+            cfg.on_complete_action = match v.as_str() {
+                "sleep" | "shutdown" => v,
+                _ => "none".to_string(),
+            };
+        }
+        if let Some(re) = req.remote_enabled {
+            cfg.remote_enabled = re;
+            if re && cfg.remote_pin.trim().is_empty() {
+                cfg.remote_pin = generate_pin();
+            }
+        }
+        if req.remote_regenerate_pin.unwrap_or(false) {
+            cfg.remote_pin = generate_pin();
+        }
         if let Some(repo) = req.github_repo {
             cfg.github.repo = repo.trim().to_string();
         }
@@ -712,6 +827,11 @@ async fn api_settings_set(
             "max_active_downloads": snapshot.max_active_downloads,
             "category_folders": snapshot.category_folders,
             "notify_sound": snapshot.notify_sound,
+            "auto_extract": snapshot.auto_extract,
+            "on_complete_action": snapshot.on_complete_action,
+            "remote_enabled": snapshot.remote_enabled,
+            "remote_pin": snapshot.remote_pin,
+            "remote_url": detect_lan_remote_url(state.port),
             "github_repo": snapshot.github.repo,
             "r2_public_url": snapshot.r2_public_url,
             "oracle_peer_url": snapshot.oracle_peer_url,
@@ -973,6 +1093,8 @@ async fn spawn_direct_job(
         .await;
 
         state.handles.write().await.remove(&id);
+        let mut completed_file_to_extract: Option<String> = None;
+        let mut completed_hash_ok = true;
         {
             let mut list = state.jobs.write().await;
             if let Some(j) = list.iter_mut().find(|j| j.id == id) {
@@ -986,7 +1108,7 @@ async fn spawn_direct_job(
                         j.status = "completed".to_string();
                         j.file_name = rep.file_name;
                         j.category = classify_category(&j.file_name, None);
-                        j.save_path = rep.output_path;
+                        j.save_path = rep.output_path.clone();
                         j.progress_pct = 100.0;
                         j.done_bytes = rep.total_bytes;
                         j.total_bytes = rep.total_bytes;
@@ -995,6 +1117,8 @@ async fn spawn_direct_job(
                         j.sha256 = rep.sha256;
                         j.hash_status = rep.hash_status.clone();
                         j.tuning_note = rep.tuning_note;
+                        completed_hash_ok = rep.hash_status != "mismatch";
+                        completed_file_to_extract = Some(rep.output_path);
                         let hash_tag = match rep.hash_status.as_str() {
                             "verified" => " · SHA-256 Verified",
                             "mismatch" => " · HASH MISMATCH!",
@@ -1026,6 +1150,35 @@ async fn spawn_direct_job(
             }
         }
         persist_jobs(&state).await;
+
+        let (do_extract, on_complete) = {
+            let c = state.cfg.read().await;
+            (c.auto_extract, c.on_complete_action.clone())
+        };
+        if do_extract && completed_hash_ok {
+            if let Some(fp) = completed_file_to_extract {
+                if try_auto_extract(&fp) {
+                    let mut list = state.jobs.write().await;
+                    if let Some(j) = list.iter_mut().find(|j| j.id == id) {
+                        j.message.push_str(" · Extracted");
+                    }
+                    drop(list);
+                    persist_jobs(&state).await;
+                }
+            }
+        }
+
+        if on_complete == "sleep" || on_complete == "shutdown" {
+            let remaining = {
+                let list = state.jobs.read().await;
+                list.iter()
+                    .filter(|j| j.status == "running" || j.status == "queued")
+                    .count()
+            };
+            if remaining == 0 && !state.jobs.read().await.is_empty() {
+                trigger_power_action(&on_complete);
+            }
+        }
     });
 }
 
@@ -1751,6 +1904,156 @@ async fn api_job_delete(
     (
         StatusCode::OK,
         Json(serde_json::json!({ "ok": true, "deleted_file": deleted_file })),
+    )
+}
+
+fn try_auto_extract(file_path: &str) -> bool {
+    let lower = file_path.to_ascii_lowercase();
+    let supported = lower.ends_with(".zip")
+        || lower.ends_with(".tar")
+        || lower.ends_with(".tar.gz")
+        || lower.ends_with(".tgz")
+        || lower.ends_with(".tar.xz");
+    if !supported {
+        return false;
+    }
+    let p = PathBuf::from(file_path);
+    let stem = p
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("extracted");
+    let dest = p
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join(stem);
+    let _ = std::fs::create_dir_all(&dest);
+    std::process::Command::new("tar")
+        .arg("-xf")
+        .arg(&p)
+        .arg("-C")
+        .arg(&dest)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "windows")]
+fn trigger_power_action(action: &str) {
+    match action {
+        "sleep" => {
+            let _ = std::process::Command::new("rundll32.exe")
+                .args(["powrprof.dll,SetSuspendState", "0,1,0"])
+                .spawn();
+        }
+        "shutdown" => {
+            let _ = std::process::Command::new("shutdown")
+                .args(["/s", "/t", "60", "/c", "CloudBridge completed all queued downloads."])
+                .spawn();
+        }
+        _ => {}
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn trigger_power_action(_action: &str) {}
+
+async fn api_grab_links(Json(req): Json<GrabLinksReq>) -> Json<serde_json::Value> {
+    let mut seen = std::collections::HashSet::new();
+    let mut items = Vec::new();
+    for token in req.text.split(|c: char| {
+        c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '(' | ')' | '[' | ']' | '{' | '}')
+    }) {
+        let trimmed = token.trim_end_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '!'));
+        if (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+            && trimmed.len() > 10
+            && seen.insert(trimmed.to_string())
+        {
+            let name = guess_name_from_url(trimmed);
+            let category = classify_category(&name, None);
+            items.push(serde_json::json!({
+                "url": trimmed,
+                "name": name,
+                "category": category,
+            }));
+        }
+    }
+    Json(serde_json::json!({ "ok": true, "links": items }))
+}
+
+async fn api_fetch_metalink(
+    State(state): State<UiState>,
+    Json(req): Json<MetalinkReq>,
+) -> impl IntoResponse {
+    let src = req.source.trim();
+    if src.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "Provide a Metalink URL or XML" })),
+        );
+    }
+    let xml = if src.starts_with("http://") || src.starts_with("https://") {
+        match state.client.get(src).send().await {
+            Ok(resp) if resp.status().is_success() => match resp.text().await {
+                Ok(t) => t,
+                Err(e) => {
+                    return (
+                        StatusCode::BAD_GATEWAY,
+                        Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+                    );
+                }
+            },
+            Ok(resp) => {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(serde_json::json!({ "ok": false, "error": format!("HTTP {}", resp.status()) })),
+                );
+            }
+            Err(e) => {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+                );
+            }
+        }
+    } else {
+        src.to_string()
+    };
+
+    let entries = crate::metalink::parse_metalink(&xml);
+    if entries.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "No valid <file> entries found in Metalink" })),
+        );
+    }
+
+    let mut added = 0usize;
+    let mut duplicates = 0usize;
+    for entry in entries {
+        let primary = entry.urls[0].clone();
+        let mirrors: Vec<String> = entry.urls.into_iter().skip(1).collect();
+        let sub = DirectFetchReq {
+            url: primary,
+            output_name: Some(entry.file_name),
+            concurrency: req.concurrency,
+            auto_tune: req.auto_tune,
+            mirrors,
+            expected_sha256: entry.sha256,
+            headers: None,
+            scheduled: req.scheduled,
+            confirm: Some(false),
+            source: Some("cloud".to_string()),
+        };
+        let (_st, json) = handle_add_direct(state.clone(), sub, "cloud").await;
+        if json.0.get("duplicate").and_then(|v| v.as_bool()).unwrap_or(false) {
+            duplicates += 1;
+        } else if json.0.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+            added += 1;
+        }
+    }
+    (
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({ "ok": true, "added": added, "duplicates": duplicates })),
     )
 }
 

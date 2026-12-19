@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+<title>CloudBridge — Phone Remote</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #070b14; --card: #101828; --border: rgba(148,163,184,0.18);
+    --text: #f1f5f9; --muted: #94a3b8; --cyan: #38bdf8; --emerald: #34d399; --amber: #fbbf24; --rose: #fb7185;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 14px; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); font-size: 14px; }
+  h1 { margin: 0; font-size: 18px; display: flex; align-items: center; gap: 8px; }
+  .sub { color: var(--muted); font-size: 12px; margin-bottom: 12px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 13px; margin-bottom: 12px; }
+  input {
+    width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid var(--border);
+    background: #070b14; color: var(--text); font-size: 14px; outline: none; margin-top: 6px;
+  }
+  button {
+    width: 100%; padding: 11px; border: 0; border-radius: 10px; font-weight: 700; font-size: 14px;
+    background: linear-gradient(135deg, #38bdf8, #3b82f6); color: #04121f; margin-top: 9px; cursor: pointer;
+  }
+  button.sec { background: #1e293b; color: var(--text); border: 1px solid var(--border); }
+  .row { display: flex; gap: 8px; }
+  .job { padding: 10px 0; border-bottom: 1px solid rgba(148,163,184,0.12); }
+  .job:last-child { border-bottom: 0; }
+  .name { font-weight: 600; word-break: break-all; }
+  .meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .bar { height: 6px; background: #070b14; border-radius: 99px; overflow: hidden; margin-top: 6px; }
+  .bar > div { height: 100%; background: linear-gradient(90deg, #38bdf8, #34d399); }
+  .mini { width: auto; padding: 6px 12px; font-size: 12px; margin-top: 6px; }
+  .kpi { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+  .kpi .card { margin: 0; padding: 10px 12px; }
+  .kpi b { font-size: 19px; display: block; }
+</style>
+</head>
+<body>
+  <h1>CloudBridge Remote</h1>
+  <div class="sub">Control PC downloads over local Wi-Fi</div>
+
+  <div class="card" id="pinCard">
+    <div style="font-weight:600">Enter Pairing PIN</div>
+    <div class="meta">Shown in CloudBridge PC → Settings → Phone Remote</div>
+    <input id="pinInput" placeholder="6-digit PIN" inputmode="numeric" />
+    <button onclick="savePin()">Connect</button>
+    <div class="meta" id="pinErr" style="color:var(--rose);margin-top:6px"></div>
+  </div>
+
+  <div id="mainUI" style="display:none">
+    <div class="kpi">
+      <div class="card"><span class="meta">Live Speed</span><b id="spd">0.0 Mbps</b></div>
+      <div class="card"><span class="meta">Active Jobs</span><b id="act">0</b></div>
+    </div>
+
+    <div class="card">
+      <div style="font-weight:600">Add Download to PC</div>
+      <input id="addUrl" type="url" placeholder="https://example.com/file.zip" />
+      <button onclick="addDl()">Send to PC</button>
+      <div class="row">
+        <button class="sec" onclick="postAct('/api/jobs/pause-all')">Pause All</button>
+        <button class="sec" onclick="postAct('/api/jobs/resume-all')">Resume All</button>
+      </div>
+      <div class="meta" id="msg" style="color:var(--cyan);margin-top:6px"></div>
+    </div>
+
+    <div class="card">
+      <div style="font-weight:600;margin-bottom:4px">Downloads</div>
+      <div id="jobs" class="meta">Loading…</div>
+    </div>
+  </div>
+
+<script>
+let pin = localStorage.getItem("cb_pin") || "";
+const hdrs = () => ({ "Content-Type": "application/json", "X-CloudBridge-PIN": pin });
+const esc = (s) => String(s || "").replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+function savePin() {
+  pin = document.getElementById("pinInput").value.trim();
+  if (!pin) return;
+  localStorage.setItem("cb_pin", pin);
+  refresh();
+}
+
+async function addDl() {
+  const url = document.getElementById("addUrl").value.trim();
+  if (!url) return;
+  const r = await fetch("/api/fetch", { method: "POST", headers: hdrs(), body: JSON.stringify({ url }) });
+  const d = await r.json();
+  document.getElementById("addUrl").value = "";
+  document.getElementById("msg").textContent = d.ok ? (d.duplicate ? d.message : "Added to PC!") : (d.error || "Error");
+  refresh();
+}
+
+async function postAct(path) {
+  await fetch(path, { method: "POST", headers: hdrs() });
+  refresh();
+}
+
+async function refresh() {
+  if (!pin) return;
+  try {
+    const r = await fetch("/api/jobs", { headers: { "X-CloudBridge-PIN": pin } });
+    if (r.status === 401) {
+      document.getElementById("pinCard").style.display = "block";
+      document.getElementById("mainUI").style.display = "none";
+      document.getElementById("pinErr").textContent = "Invalid PIN — check Settings on your PC.";
+      return;
+    }
+    const d = await r.json();
+    document.getElementById("pinCard").style.display = "none";
+    document.getElementById("mainUI").style.display = "block";
+    document.getElementById("spd").textContent = `${(d.summary?.total_speed_mbps || 0).toFixed(1)} Mbps`;
+    document.getElementById("act").textContent = d.summary?.running_count || 0;
+    const jobs = d.jobs || [];
+    const box = document.getElementById("jobs");
+    if (!jobs.length) { box.textContent = "No downloads yet."; return; }
+    box.innerHTML = jobs.map(j => `
+      <div class="job">
+        <div class="name">${esc(j.file_name)}</div>
+        <div class="meta">${esc(j.status)} · ${(j.progress_pct || 0).toFixed(1)}%${j.status === 'running' ? ` · ${(j.speed_mbps || 0).toFixed(1)} Mbps` : ''}</div>
+        <div class="bar"><div style="width:${Math.min(100, j.progress_pct || 0).toFixed(1)}%"></div></div>
+        ${j.status === 'running'
+          ? `<button class="sec mini" onclick="postAct('/api/jobs/${j.id}/pause')">Pause</button>`
+          : (j.status === 'paused' || j.status === 'failed' || j.status === 'queued')
+            ? `<button class="sec mini" onclick="postAct('/api/jobs/${j.id}/resume')">Resume</button>`
+            : ''}
+      </div>
+    `).join("");
+  } catch {}
+}
+
+if (pin) {
+  document.getElementById("pinInput").value = pin;
+  refresh();
+}
+setInterval(refresh, 1500);
+</script>
+</body>
+</html>

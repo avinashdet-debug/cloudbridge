@@ -1,4 +1,4 @@
-name: Build & Release Windows Binary
+name: Build & Release Binaries
 
 on:
   push:
@@ -24,7 +24,7 @@ jobs:
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@v2
 
-      - name: Build release binary
+      - name: Build Windows release binary
         run: cargo build --release
 
       - name: Package Windows release zip & SHA-256 checksum
@@ -41,6 +41,7 @@ jobs:
 
           Copy-Item "target\release\cloudbridge.exe" $stage\
           Copy-Item "Start-CloudBridge-Hidden.vbs" $stage\
+          Copy-Item "Start-CloudBridge-Background.vbs" $stage\
           Copy-Item "Start-CloudBridge.bat" $stage\
           Copy-Item "config.example.toml" $stage\
           Copy-Item "README.md" $stage\
@@ -54,10 +55,9 @@ jobs:
           Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -Force
 
           $hash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
-          "$hash  $pkgName.zip" | Set-Content "release_out\SHA256SUMS.txt"
-          Write-Output "Packaged $zipPath ($hash)"
+          "$hash  $pkgName.zip" | Set-Content "release_out\SHA256SUMS-windows.txt"
 
-      - name: Upload build artifact
+      - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
           name: cloudbridge-windows-x64
@@ -72,3 +72,63 @@ jobs:
           $files = (Get-ChildItem -Path "release_out" -File).FullName
           $tag = "${{ github.ref_name }}"
           gh release create $tag @files --title "CloudBridge $tag" --generate-notes
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build Linux release binary
+        run: cargo build --release
+
+      - name: Package Linux tar.gz
+        run: |
+          TAG=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/v\1/')
+          PKG="cloudbridge-${TAG}-linux-x64"
+          mkdir -p "dist/$PKG" release_out
+          cp target/release/cloudbridge config.example.toml README.md LICENSE "dist/$PKG/"
+          cp -r extension extension-firefox "dist/$PKG/"
+          tar -czf "release_out/${PKG}.tar.gz" -C dist "$PKG"
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cloudbridge-linux-x64
+          path: release_out/*
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build macOS release binary
+        run: cargo build --release
+
+      - name: Package macOS tar.gz
+        run: |
+          TAG=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/v\1/')
+          PKG="cloudbridge-${TAG}-macos-arm64"
+          mkdir -p "dist/$PKG" release_out
+          cp target/release/cloudbridge config.example.toml README.md LICENSE "dist/$PKG/"
+          cp -r extension extension-firefox "dist/$PKG/"
+          tar -czf "release_out/${PKG}.tar.gz" -C dist "$PKG"
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cloudbridge-macos-arm64
+          path: release_out/*

@@ -24,6 +24,14 @@ pub struct AppConfig {
     pub category_folders: bool,
     #[serde(default = "default_true")]
     pub notify_sound: bool,
+    #[serde(default)]
+    pub auto_extract: bool,
+    #[serde(default = "default_on_complete")]
+    pub on_complete_action: String, // "none" | "sleep" | "shutdown"
+    #[serde(default)]
+    pub remote_enabled: bool,
+    #[serde(default)]
+    pub remote_pin: String,
     #[serde(default = "default_schedule_start")]
     pub schedule_start: String, // "HH:MM" local time
     #[serde(default = "default_schedule_end")]
@@ -58,6 +66,10 @@ pub struct GitHubConfig {
 pub struct CloudEndpoint {
     pub name: String,
     pub url: String,
+}
+
+fn default_on_complete() -> String {
+    "none".to_string()
 }
 
 fn default_max_active_downloads() -> usize {
@@ -146,6 +158,10 @@ impl Default for AppConfig {
             max_active_downloads: default_max_active_downloads(),
             category_folders: false,
             notify_sound: true,
+            auto_extract: false,
+            on_complete_action: default_on_complete(),
+            remote_enabled: false,
+            remote_pin: String::new(),
             schedule_start: default_schedule_start(),
             schedule_end: default_schedule_end(),
             r2_public_url: String::new(),

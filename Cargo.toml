@@ -1,6 +1,6 @@
 [package]
 name = "cloudbridge"
-version = "0.4.2"
+version = "0.5.0"
 edition = "2021"
 description = "Open-source Windows-first Rust download manager with adaptive auto-concurrency, multi-mirror racing, all-browser extensions, LAN sharing, and free cloud workers."
 repository = "https://github.com/avinashdet-debug/cloudbridge"
@@ -21,7 +21,7 @@ futures-util = "0.3"
 hex = "0.4"
 local-ip-address = "0.6"
 open = "5"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "gzip", "brotli"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "gzip", "brotli", "http2"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

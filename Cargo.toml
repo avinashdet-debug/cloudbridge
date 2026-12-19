@@ -2,7 +2,7 @@
 name = "cloudbridge"
 version = "0.4.2"
 edition = "2021"
-description = "Open-source Windows-first Rust IDM-style download manager with adaptive auto-concurrency, multi-mirror racing, Chrome extension, LAN sharing, and free cloud workers."
+description = "Open-source Windows-first Rust download manager with adaptive auto-concurrency, multi-mirror racing, all-browser extensions, LAN sharing, and free cloud workers."
 repository = "https://github.com/avinashdet-debug/cloudbridge"
 license = "MIT"
 readme = "README.md"

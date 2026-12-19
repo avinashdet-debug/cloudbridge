@@ -205,60 +205,82 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   }
 });
 
+function isDomainExcluded(url, excludedRaw) {
+  if (!excludedRaw || !excludedRaw.trim()) return false;
+  let host = "";
+  try {
+    host = new URL(url).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  const domains = excludedRaw
+    .split(/[\s,;]+/)
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  return domains.some((d) => host === d || host.endsWith("." + d));
+}
+
 // Intercept browser downloads automatically with session headers when enabled.
 // Pauses Chrome's transfer immediately so it doesn't race ahead while forwarding.
 chrome.downloads.onCreated.addListener((item) => {
   const url = item.finalUrl || item.url;
   if (!isCapturableUrl(url)) return;
 
-  chrome.storage.local.get({ autoCapture: true }, async (data) => {
-    if (!data.autoCapture) return;
-    chrome.downloads.pause(item.id, () => {
-      void chrome.runtime.lastError;
-    });
+  chrome.storage.local.get(
+    { autoCapture: true, excludedDomains: "", minSizeMb: 0 },
+    async (data) => {
+      if (!data.autoCapture) return;
+      if (isDomainExcluded(url, data.excludedDomains)) return;
+      const minBytes = Math.max(0, parseFloat(data.minSizeMb || "0") || 0) * 1024 * 1024;
+      if (minBytes > 0 && item.totalBytes > 0 && item.totalBytes < minBytes) return;
 
-    // Skip rapid duplicate triggers for the exact same file.
-    if (isRecentDuplicate(url)) {
-      chrome.downloads.cancel(item.id, () => {
+      chrome.downloads.pause(item.id, () => {
         void chrome.runtime.lastError;
-        chrome.downloads.erase({ id: item.id }, () => {
-          void chrome.runtime.lastError;
-        });
       });
-      notify("Duplicate Skipped", "Already sent to CloudBridge.");
-      return;
-    }
 
-    try {
-      const name = filenameFromPath(item.filename);
-      const out = await sendToCloudBridge(url, name, item.referrer || null);
-      if (out && out.ok) {
+      // Skip rapid duplicate triggers for the exact same file.
+      if (isRecentDuplicate(url)) {
         chrome.downloads.cancel(item.id, () => {
           void chrome.runtime.lastError;
           chrome.downloads.erase({ id: item.id }, () => {
             void chrome.runtime.lastError;
           });
         });
-        if (out.pending) {
-          // Native IDM "Download File Info" window is now open — no noisy banner needed.
-        } else if (out.duplicate) {
-          notify("Already in CloudBridge", out.message || "Skipped duplicate download.");
+        notify("Duplicate Skipped", "Already sent to CloudBridge.");
+        return;
+      }
+
+      try {
+        const name = filenameFromPath(item.filename);
+        const out = await sendToCloudBridge(url, name, item.referrer || null);
+        if (out && out.ok) {
+          chrome.downloads.cancel(item.id, () => {
+            void chrome.runtime.lastError;
+            chrome.downloads.erase({ id: item.id }, () => {
+              void chrome.runtime.lastError;
+            });
+          });
+          if (out.pending) {
+            // Native Download File Info window is now open — no noisy banner needed.
+          } else if (out.duplicate) {
+            notify("Already in CloudBridge", out.message || "Skipped duplicate download.");
+          } else {
+            notify(
+              "Captured by CloudBridge",
+              name ? `Downloading ${name} fast!` : "Downloading with adaptive acceleration!"
+            );
+          }
         } else {
-          notify(
-            "Captured by CloudBridge",
-            name ? `Downloading ${name} fast!` : "Downloading with adaptive acceleration!"
-          );
+          chrome.downloads.resume(item.id, () => {
+            void chrome.runtime.lastError;
+          });
         }
-      } else {
+      } catch {
+        // CloudBridge isn't running — resume browser download cleanly.
         chrome.downloads.resume(item.id, () => {
           void chrome.runtime.lastError;
         });
       }
-    } catch {
-      // CloudBridge isn't running — resume Chrome's download cleanly.
-      chrome.downloads.resume(item.id, () => {
-        void chrome.runtime.lastError;
-      });
     }
-  });
+  );
 });

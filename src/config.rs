@@ -18,6 +18,12 @@ pub struct AppConfig {
     pub auto_resume_online: bool,
     #[serde(default)]
     pub schedule_enabled: bool,
+    #[serde(default = "default_max_active_downloads")]
+    pub max_active_downloads: usize,
+    #[serde(default)]
+    pub category_folders: bool,
+    #[serde(default = "default_true")]
+    pub notify_sound: bool,
     #[serde(default = "default_schedule_start")]
     pub schedule_start: String, // "HH:MM" local time
     #[serde(default = "default_schedule_end")]
@@ -52,6 +58,10 @@ pub struct GitHubConfig {
 pub struct CloudEndpoint {
     pub name: String,
     pub url: String,
+}
+
+fn default_max_active_downloads() -> usize {
+    3
 }
 
 fn default_true() -> bool {
@@ -133,6 +143,9 @@ impl Default for AppConfig {
             speed_limit_mbps: 0.0,
             auto_resume_online: true,
             schedule_enabled: false,
+            max_active_downloads: default_max_active_downloads(),
+            category_folders: false,
+            notify_sound: true,
             schedule_start: default_schedule_start(),
             schedule_end: default_schedule_end(),
             r2_public_url: String::new(),
@@ -180,6 +193,7 @@ impl AppConfig {
         let mut cfg: Self = toml::from_str(&text)
             .with_context(|| format!("failed parsing config at {}", cfg_path.display()))?;
         cfg.concurrency = cfg.concurrency.clamp(1, 32);
+        cfg.max_active_downloads = cfg.max_active_downloads.clamp(1, 16);
         if cfg.speed_limit_mbps < 0.0 || !cfg.speed_limit_mbps.is_finite() {
             cfg.speed_limit_mbps = 0.0;
         }

@@ -3,6 +3,8 @@ const API_BASE = "http://127.0.0.1:8787";
 const statusPill = document.getElementById("statusPill");
 const captureToggle = document.getElementById("captureToggle");
 const videoOverlayToggle = document.getElementById("videoOverlayToggle");
+const excludedDomains = document.getElementById("excludedDomains");
+const minSizeMb = document.getElementById("minSizeMb");
 const quickUrl = document.getElementById("quickUrl");
 const dlBtn = document.getElementById("dlBtn");
 const msg = document.getElementById("msg");
@@ -10,10 +12,15 @@ const jobsList = document.getElementById("jobsList");
 const detectedCard = document.getElementById("detectedCard");
 const detectedList = document.getElementById("detectedList");
 
-chrome.storage.local.get({ autoCapture: true, videoOverlay: true }, (data) => {
-  captureToggle.checked = !!data.autoCapture;
-  videoOverlayToggle.checked = data.videoOverlay !== false;
-});
+chrome.storage.local.get(
+  { autoCapture: true, videoOverlay: true, excludedDomains: "", minSizeMb: 0 },
+  (data) => {
+    captureToggle.checked = !!data.autoCapture;
+    videoOverlayToggle.checked = data.videoOverlay !== false;
+    excludedDomains.value = data.excludedDomains || "";
+    minSizeMb.value = data.minSizeMb || 0;
+  }
+);
 
 captureToggle.addEventListener("change", () => {
   chrome.storage.local.set({ autoCapture: captureToggle.checked });
@@ -23,6 +30,17 @@ captureToggle.addEventListener("change", () => {
 videoOverlayToggle.addEventListener("change", () => {
   chrome.storage.local.set({ videoOverlay: videoOverlayToggle.checked });
   msg.textContent = videoOverlayToggle.checked ? "Floating video button ON" : "Floating video button OFF";
+});
+
+excludedDomains.addEventListener("change", () => {
+  chrome.storage.local.set({ excludedDomains: excludedDomains.value.trim() });
+  msg.textContent = "Domain filter saved";
+});
+
+minSizeMb.addEventListener("change", () => {
+  const v = Math.max(0, parseFloat(minSizeMb.value || "0") || 0);
+  chrome.storage.local.set({ minSizeMb: v });
+  msg.textContent = v > 0 ? `Capturing files ≥ ${v} MB` : "Capturing all file sizes";
 });
 
 document.getElementById("openDash").addEventListener("click", async () => {

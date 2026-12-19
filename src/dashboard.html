@@ -292,7 +292,7 @@
   .empty p { margin: 0; color: var(--muted); max-width: 440px; font-size: 13px; }
   .empty-actions { display: flex; gap: 10px; margin-top: 8px; flex-wrap: wrap; justify-content: center; }
 
-  /* Inspector drawer (IDM signature segment map) */
+  /* Inspector drawer (live segment map) */
   .inspector {
     background: rgba(12, 18, 32, 0.96);
     border: 1px solid var(--border-strong);
@@ -410,7 +410,7 @@
     </div>
     <div>
       <div class="brand-title">CloudBridge</div>
-      <div class="brand-sub">IDM Engine · Rust</div>
+      <div class="brand-sub">Turbo Engine · Rust</div>
     </div>
   </div>
 
@@ -431,6 +431,10 @@
     <button class="nav-item" data-filter="scheduled">
       <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Scheduled</span>
       <span class="badge" id="cnt-scheduled">0</span>
+    </button>
+    <button class="nav-item" data-filter="queued">
+      <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>Queued</span>
+      <span class="badge" id="cnt-queued">0</span>
     </button>
     <button class="nav-item" data-filter="completed">
       <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m20 6-11 11-5-5"/></svg>Completed</span>
@@ -552,6 +556,15 @@
           <span class="badge" id="selCountBadge" style="display:none;background:rgba(56,189,248,0.2);color:#e0f2fe">0 selected</span>
         </div>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <input id="searchInput" placeholder="Search files…" oninput="renderJobs()" style="width:148px;padding:5px 9px;border-radius:8px;border:1px solid var(--border);background:#080d18;color:var(--text);font:inherit;font-size:11.5px;outline:none" />
+          <select id="sortSelect" onchange="renderJobs()" title="Sort downloads" style="padding:5px 8px;border-radius:8px;border:1px solid var(--border);background:#080d18;color:var(--text);font:inherit;font-size:11.5px;outline:none">
+            <option value="newest">Sort: Newest</option>
+            <option value="name">Sort: Name</option>
+            <option value="size">Sort: Size</option>
+            <option value="speed">Sort: Speed</option>
+            <option value="progress">Sort: Progress</option>
+            <option value="status">Sort: Status</option>
+          </select>
           <span style="font-size:11.5px;color:var(--dim)" id="dlPathLabel">Saving to Downloads\CloudBridge Downloads</span>
           <button class="btn btn-icon" id="bulkResumeBtn" style="display:none;padding:5px 9px;font-size:11.5px" onclick="bulkAction('resume')" title="Resume selected downloads">▶ Resume</button>
           <button class="btn btn-icon" id="bulkPauseBtn" style="display:none;padding:5px 9px;font-size:11.5px" onclick="bulkAction('pause')" title="Pause selected downloads">⏸ Pause</button>
@@ -607,6 +620,7 @@
         </div>
         <div style="display:flex;gap:6px">
           <button class="btn btn-icon" id="inspToggleBtn" onclick="toggleSelectedJob()">Pause</button>
+          <button class="btn btn-icon" id="inspRefreshUrlBtn" onclick="refreshSelectedUrl()" title="Paste a fresh link if an expiring URL timed out (keeps progress)">Refresh URL</button>
           <button class="btn btn-icon" onclick="openSelectedFolder()">Folder</button>
           <button class="btn btn-icon btn-danger" id="inspDelDiskBtn" onclick="deleteSelectedFromDisk()" title="Delete item and remove file from disk">Delete File</button>
           <button class="btn btn-icon" onclick="closeInspector()">Close</button>
@@ -632,8 +646,9 @@
       <button class="btn btn-icon" onclick="closeModal('addModal')">✕</button>
     </div>
     <div class="tabs">
-      <button class="tab active" id="tabDirect" onclick="switchAddTab('direct')">Direct Fast (IDM)</button>
-      <button class="tab" id="tabCloud" onclick="switchAddTab('cloud')">Cloud Worker / Manifest</button>
+      <button class="tab active" id="tabDirect" onclick="switchAddTab('direct')">Direct Fast</button>
+      <button class="tab" id="tabBatch" onclick="switchAddTab('batch')">Batch URLs</button>
+      <button class="tab" id="tabCloud" onclick="switchAddTab('cloud')">Cloud / Manifest</button>
     </div>
 
     <div id="paneDirect">
@@ -670,6 +685,21 @@
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
         <button class="btn" onclick="closeModal('addModal')">Cancel</button>
         <button class="btn btn-primary" onclick="submitModalDirect()">Start Download</button>
+      </div>
+    </div>
+
+    <div id="paneBatch" style="display:none">
+      <div class="field">
+        <label for="mBatchUrls">Paste Multiple URLs (one per line)</label>
+        <textarea id="mBatchUrls" rows="6" style="width:100%;padding:9px 11px;border-radius:9px;border:1px solid var(--border);background:#080d18;color:var(--text);font:inherit;resize:vertical" placeholder="https://example.com/file1.zip&#10;https://example.com/file2.iso"></textarea>
+      </div>
+      <div class="row2">
+        <div class="field"><label for="mBatchFile">Or Import .txt URL List</label><input type="file" id="mBatchFile" accept=".txt" onchange="loadBatchFile(event)" /></div>
+        <div class="field"><label for="mBatchConc">Max Threads / File</label><input id="mBatchConc" type="number" min="1" max="32" value="16" /></div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
+        <button class="btn" onclick="closeModal('addModal')">Cancel</button>
+        <button class="btn btn-primary" onclick="submitModalBatch()">Queue All URLs</button>
       </div>
     </div>
 
@@ -714,7 +744,7 @@
       <button class="btn btn-icon" onclick="closeModal('extModal')">✕</button>
     </div>
     <p style="margin:0 0 8px;color:var(--muted);font-size:12.5px">
-      Works with <strong>Chrome, Edge, Brave, Opera, Vivaldi, Arc &amp; Firefox</strong> — pops up the native IDM Download File Info dialog on every file download.
+      Works with <strong>Chrome, Edge, Brave, Opera, Vivaldi, Arc &amp; Firefox</strong> — pops up the native Download File Info dialog on every file download.
     </p>
     <div class="step-card">
       <div class="step-num">1</div>
@@ -775,6 +805,16 @@
         <input id="sLimit" type="number" min="0" step="0.5" value="0" />
       </div>
     </div>
+    <div class="row2">
+      <div class="field">
+        <label for="sMaxActive">Max Simultaneous Downloads</label>
+        <input id="sMaxActive" type="number" min="1" max="16" value="3" />
+      </div>
+      <div class="field" style="display:flex;flex-direction:column;justify-content:flex-end;gap:6px;padding-bottom:4px">
+        <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin:0"><input type="checkbox" id="sCatFolders" /> Auto-sort category folders</label>
+        <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin:0"><input type="checkbox" id="sNotifySound" checked /> Chime on completion</label>
+      </div>
+    </div>
     <div style="display:flex;gap:16px;margin-top:12px;font-size:12.5px;color:var(--muted);flex-wrap:wrap">
       <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="sAutoConc" checked /> Adaptive Auto-Concurrency</label>
       <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="sAutoResume" checked /> Auto-Resume on Wi-Fi Reconnect</label>
@@ -808,9 +848,27 @@ const state = {
   filter: 'all',
   selectedId: null,
   selectedIds: new Set(),
+  lastCompletedIds: new Set(),
+  notifySound: true,
   extDir: '',
   speedHistory: new Array(48).fill(0),
 };
+
+function playDoneChime() {
+  if (!state.notifySound) return;
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(660, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.12);
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.28);
+    osc.connect(gain); gain.connect(ctx.destination);
+    osc.start(); osc.stop(ctx.currentTime + 0.28);
+  } catch {}
+}
 
 const fmtBytes = (b) => {
   if (!b || b <= 0) return '0 B';
@@ -843,8 +901,10 @@ const bgClose = (e, id) => { if (e.target.id === id) closeModal(id); };
 
 function switchAddTab(tab) {
   document.getElementById('tabDirect').classList.toggle('active', tab === 'direct');
+  document.getElementById('tabBatch').classList.toggle('active', tab === 'batch');
   document.getElementById('tabCloud').classList.toggle('active', tab === 'cloud');
   document.getElementById('paneDirect').style.display = tab === 'direct' ? 'block' : 'none';
+  document.getElementById('paneBatch').style.display = tab === 'batch' ? 'block' : 'none';
   document.getElementById('paneCloud').style.display = tab === 'cloud' ? 'block' : 'none';
 }
 
@@ -877,6 +937,7 @@ async function loadStatus() {
       document.getElementById('cacheMini').textContent = `${d.cache.chunk_count} chunks · ${fmtBytes(d.cache.total_bytes)}`;
     }
     if (d.concurrency) document.getElementById('mConc').value = d.concurrency;
+    state.notifySound = d.notify_sound !== false;
   } catch {}
 }
 
@@ -942,6 +1003,17 @@ async function pollJobs() {
     const r = await fetch('/api/jobs');
     const d = await r.json();
     state.jobs = d.jobs || [];
+    // Play subtle chime when a previously-running job newly completes.
+    const nowDone = new Set(state.jobs.filter(j => j.status === 'completed').map(j => j.id));
+    if (state.lastCompletedIds.size > 0 || state.jobs.some(j => j.status === 'running')) {
+      for (const id of nowDone) {
+        if (!state.lastCompletedIds.has(id)) {
+          const item = state.jobs.find(j => j.id === id);
+          if (item) { playDoneChime(); toast(`Completed: ${item.file_name}`); }
+        }
+      }
+    }
+    state.lastCompletedIds = nowDone;
     const sum = d.summary || {};
 
     const spd = sum.total_speed_mbps || 0;
@@ -973,6 +1045,8 @@ function updateCounts() {
   document.getElementById('cnt-paused').textContent = j.filter(x => x.status === 'paused').length;
   const schedEl = document.getElementById('cnt-scheduled');
   if (schedEl) schedEl.textContent = j.filter(x => x.status === 'scheduled').length;
+  const qEl = document.getElementById('cnt-queued');
+  if (qEl) qEl.textContent = j.filter(x => x.status === 'queued').length;
   document.getElementById('cnt-completed').textContent = doneCnt;
   document.getElementById('cnt-failed').textContent = j.filter(x => x.status === 'failed' || x.status === 'cancelled').length;
   document.getElementById('cnt-media').textContent = j.filter(x => x.category === 'media').length;
@@ -1025,10 +1099,25 @@ function updateCounts() {
 
 function filteredJobs() {
   const f = state.filter;
-  if (f === 'all') return state.jobs;
-  if (f.startsWith('cat:')) return state.jobs.filter(j => j.category === f.slice(4));
-  if (f === 'failed') return state.jobs.filter(j => j.status === 'failed' || j.status === 'cancelled');
-  return state.jobs.filter(j => j.status === f);
+  let arr = state.jobs.slice();
+  if (f.startsWith('cat:')) arr = arr.filter(j => j.category === f.slice(4));
+  else if (f === 'failed') arr = arr.filter(j => j.status === 'failed' || j.status === 'cancelled');
+  else if (f !== 'all') arr = arr.filter(j => j.status === f);
+
+  const q = (document.getElementById('searchInput')?.value || '').trim().toLowerCase();
+  if (q) {
+    arr = arr.filter(j =>
+      (j.file_name || '').toLowerCase().includes(q) ||
+      (j.target || '').toLowerCase().includes(q)
+    );
+  }
+  const sortBy = document.getElementById('sortSelect')?.value || 'newest';
+  if (sortBy === 'name') arr.sort((a, b) => (a.file_name || '').localeCompare(b.file_name || ''));
+  else if (sortBy === 'size') arr.sort((a, b) => (b.total_bytes || 0) - (a.total_bytes || 0));
+  else if (sortBy === 'speed') arr.sort((a, b) => (b.speed_mbps || 0) - (a.speed_mbps || 0));
+  else if (sortBy === 'progress') arr.sort((a, b) => (b.progress_pct || 0) - (a.progress_pct || 0));
+  else if (sortBy === 'status') arr.sort((a, b) => (a.status || '').localeCompare(b.status || ''));
+  return arr;
 }
 
 function esc(s) {
@@ -1169,11 +1258,14 @@ function renderInspector() {
   bar.style.width = `${Math.min(100, job.progress_pct || 0).toFixed(1)}%`;
   bar.className = 'prog-fill ' + (job.status === 'completed' ? 'done' : job.status === 'paused' ? 'paused' : '');
   const toggleBtn = document.getElementById('inspToggleBtn');
+  const refBtn = document.getElementById('inspRefreshUrlBtn');
   if (job.status === 'completed' || job.status === 'cancelled') {
     toggleBtn.style.display = 'none';
+    if (refBtn) refBtn.style.display = 'none';
   } else {
     toggleBtn.style.display = 'inline-flex';
     toggleBtn.textContent = job.status === 'running' ? 'Pause' : 'Resume';
+    if (refBtn) refBtn.style.display = (job.kind === 'direct' && job.status !== 'running') ? 'inline-flex' : 'none';
   }
 
   const segs = job.segments || [];
@@ -1271,6 +1363,9 @@ async function openSettingsModal() {
     document.getElementById('sDownloadDir').value = s.download_dir || '';
     document.getElementById('sConc').value = s.concurrency || 16;
     document.getElementById('sLimit').value = s.speed_limit_mbps || 0;
+    document.getElementById('sMaxActive').value = s.max_active_downloads || 3;
+    document.getElementById('sCatFolders').checked = !!s.category_folders;
+    document.getElementById('sNotifySound').checked = s.notify_sound !== false;
     document.getElementById('sAutoConc').checked = !!s.auto_concurrency;
     document.getElementById('sAutoResume').checked = !!s.auto_resume_online;
     document.getElementById('sSchedEn').checked = !!s.schedule_enabled;
@@ -1288,6 +1383,9 @@ async function saveSettings() {
     download_dir: document.getElementById('sDownloadDir').value.trim() || null,
     concurrency: parseInt(document.getElementById('sConc').value || '16', 10),
     speed_limit_mbps: parseFloat(document.getElementById('sLimit').value || '0'),
+    max_active_downloads: parseInt(document.getElementById('sMaxActive').value || '3', 10),
+    category_folders: document.getElementById('sCatFolders').checked,
+    notify_sound: document.getElementById('sNotifySound').checked,
     auto_concurrency: document.getElementById('sAutoConc').checked,
     auto_resume_online: document.getElementById('sAutoResume').checked,
     schedule_enabled: document.getElementById('sSchedEn').checked,
@@ -1311,6 +1409,57 @@ async function saveSettings() {
   }
 }
 
+function loadBatchFile(e) {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    document.getElementById('mBatchUrls').value = String(reader.result || '').trim();
+  };
+  reader.readAsText(file);
+}
+async function submitModalBatch() {
+  const urls = (document.getElementById('mBatchUrls').value || '')
+    .split(/\r?\n/)
+    .map(s => s.trim())
+    .filter(s => s.startsWith('http://') || s.startsWith('https://'));
+  if (!urls.length) return toast('Paste at least one valid http/https URL');
+  const concurrency = parseInt(document.getElementById('mBatchConc').value || '16', 10);
+  closeModal('addModal');
+  const r = await fetch('/api/fetch/batch', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ urls, concurrency, auto_tune: true })
+  });
+  const d = await r.json();
+  if (d.ok) {
+    document.getElementById('mBatchUrls').value = '';
+    toast(`Queued ${d.added} URL(s)${d.duplicates ? ` (${d.duplicates} duplicate skipped)` : ''}`);
+    pollJobs();
+  }
+}
+async function refreshSelectedUrl() {
+  const job = state.jobs.find(j => j.id === state.selectedId);
+  if (!job) return;
+  const fresh = prompt(`Paste fresh download URL for "${job.file_name}" (keeps your existing progress):`, job.target);
+  if (!fresh || !fresh.trim()) return;
+  const r = await fetch(`/api/jobs/${job.id}/update-url`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url: fresh.trim(), resume: true })
+  });
+  const d = await r.json();
+  if (d.ok) { toast('Link refreshed & resuming from saved byte!'); pollJobs(); }
+  else toast(d.error || 'Invalid URL');
+}
+// Drag & drop URLs directly onto CloudBridge window
+window.addEventListener('dragover', (e) => { e.preventDefault(); });
+window.addEventListener('drop', (e) => {
+  e.preventDefault();
+  const txt = (e.dataTransfer?.getData('text/uri-list') || e.dataTransfer?.getData('text/plain') || '').trim();
+  if (txt.startsWith('http://') || txt.startsWith('https://')) {
+    const first = txt.split(/\r?\n/)[0].trim();
+    startDirect(first, null, parseInt(document.getElementById('mConc').value || '16', 10));
+  }
+});
 function copySelectedHash() {
   const job = state.jobs.find(j => j.id === state.selectedId);
   if (job && job.sha256) copyText(job.sha256);

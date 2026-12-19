@@ -74,9 +74,17 @@
     <div class="toggle-row" style="margin-top:9px;padding-top:9px;border-top:1px solid rgba(148,163,184,0.1)">
       <div>
         <div style="font-weight:600">Floating video button</div>
-        <div class="muted">IDM-style pill over direct &lt;video&gt; tags</div>
+        <div class="muted">Floating pill over direct &lt;video&gt; tags</div>
       </div>
       <input type="checkbox" id="videoOverlayToggle" />
+    </div>
+    <div style="margin-top:9px;padding-top:9px;border-top:1px solid rgba(148,163,184,0.1)">
+      <div class="muted" style="margin-bottom:4px">Skip domains (comma-separated)</div>
+      <input type="text" id="excludedDomains" placeholder="e.g. bank.com, localhost" style="width:100%;padding:6px 8px;border-radius:6px;border:1px solid rgba(148,163,184,0.2);background:#070b14;color:#f1f5f9;font-size:11.5px;outline:none" />
+      <div class="toggle-row" style="margin-top:7px">
+        <span class="muted">Min capture size (MB, 0 = all)</span>
+        <input type="number" id="minSizeMb" min="0" step="0.5" value="0" style="width:68px;padding:4px 6px;border-radius:6px;border:1px solid rgba(148,163,184,0.2);background:#070b14;color:#f1f5f9;font-size:11.5px;outline:none" />
+      </div>
     </div>
   </div>
 

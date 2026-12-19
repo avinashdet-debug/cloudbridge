@@ -39,7 +39,7 @@ struct UiState {
     handles: Arc<RwLock<HashMap<String, ProgressHandle>>>,
     /// Session headers kept strictly in memory (never written to jobs.json on disk).
     session_headers: Arc<RwLock<HashMap<String, RequestHeaders>>>,
-    /// Temporary IDM-style confirmation dialogs waiting for user "Start Download".
+    /// Temporary download confirmation dialogs waiting for user "Start Download".
     pending: Arc<RwLock<HashMap<String, PendingDownload>>>,
     port: u16,
 }
@@ -156,9 +156,27 @@ struct SettingsUpdateReq {
     schedule_start: Option<String>,
     schedule_end: Option<String>,
     download_dir: Option<String>,
+    max_active_downloads: Option<usize>,
+    category_folders: Option<bool>,
+    notify_sound: Option<bool>,
     github_repo: Option<String>,
     r2_public_url: Option<String>,
     oracle_peer_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BatchFetchReq {
+    urls: Vec<String>,
+    concurrency: Option<usize>,
+    auto_tune: Option<bool>,
+    scheduled: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct UpdateUrlReq {
+    url: String,
+    #[serde(default)]
+    resume: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -223,6 +241,7 @@ pub async fn serve_ui(
         .route("/api/probe", post(api_probe))
         .route("/api/bench", post(api_bench))
         .route("/api/fetch", post(api_fetch))
+        .route("/api/fetch/batch", post(api_fetch_batch))
         .route("/api/extension/add", post(api_extension_add))
         .route("/api/pending/{id}", get(api_pending_get).delete(api_pending_delete))
         .route("/api/pending/{id}/probe", post(api_pending_probe))
@@ -234,9 +253,12 @@ pub async fn serve_ui(
         .route("/api/jobs", get(api_jobs))
         .route("/api/jobs/clear-completed", post(api_jobs_clear_completed))
         .route("/api/jobs/clear-all", post(api_jobs_clear_all))
+        .route("/api/jobs/pause-all", post(api_jobs_pause_all))
+        .route("/api/jobs/resume-all", post(api_jobs_resume_all))
         .route("/api/jobs/bulk", post(api_jobs_bulk))
         .route("/api/jobs/{id}/pause", post(api_job_pause))
         .route("/api/jobs/{id}/resume", post(api_job_resume))
+        .route("/api/jobs/{id}/update-url", post(api_job_update_url))
         .route("/api/jobs/{id}/verify", post(api_job_verify))
         .route("/api/jobs/{id}/open-folder", post(api_job_open_folder))
         .route("/api/jobs/{id}", delete(api_job_delete))
@@ -258,11 +280,11 @@ pub async fn serve_ui(
         }
         Err(e) => return Err(e.into()),
     };
-    println!("CloudBridge IDM Dashboard ready at {}", url);
-    println!("Chrome Extension folder: {}", detect_extension_dir());
+    println!("CloudBridge ready at {}", url);
+    println!("Browser Extensions folder: {}", detect_extension_dir());
     println!("(100% local & offline-capable — press Ctrl+C to stop)");
 
-    // Spawn native Windows system tray icon beside the clock (just like IDM).
+    // Spawn native Windows system tray icon beside the clock.
     {
         let dl_dir = state.cfg.read().await.download_dir.clone();
         let ext_dir = PathBuf::from(detect_extension_dir());
@@ -316,21 +338,39 @@ async fn persist_jobs(state: &UiState) {
     }
 }
 
+fn resolve_save_dir(cfg: &AppConfig, category: &str) -> PathBuf {
+    if !cfg.category_folders {
+        return cfg.download_dir.clone();
+    }
+    let sub = match category {
+        "media" => "Videos & Audio",
+        "archive" => "Compressed",
+        "program" => "Programs",
+        "document" => "Documents",
+        _ => "General",
+    };
+    let dir = cfg.download_dir.join(sub);
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
 fn spawn_scheduler_and_resume_watcher(state: UiState) {
     tokio::spawn(async move {
-        let mut tick = tokio::time::interval(std::time::Duration::from_secs(15));
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(5));
         loop {
             tick.tick().await;
             let cfg = state.cfg.read().await.clone();
             let in_window = cfg.within_schedule_now();
 
-            // Check if any scheduled or auto-resumable jobs are waiting.
-            let candidate_ids: Vec<(String, String)> = {
+            let (running_count, candidate_ids) = {
                 let list = state.jobs.read().await;
-                list.iter()
+                let running = list.iter().filter(|j| j.status == "running").count();
+                let cands: Vec<(String, String)> = list
+                    .iter()
                     .filter(|j| {
                         j.kind == "direct"
-                            && ((j.status == "scheduled" && in_window)
+                            && (j.status == "queued"
+                                || (j.status == "scheduled" && in_window)
                                 || (cfg.auto_resume_online
                                     && j.status == "failed"
                                     && (j.message.contains("connection")
@@ -338,14 +378,16 @@ fn spawn_scheduler_and_resume_watcher(state: UiState) {
                                         || j.message.contains("dns"))))
                     })
                     .map(|j| (j.id.clone(), j.status.clone()))
-                    .collect()
+                    .collect();
+                (running, cands)
             };
 
-            if candidate_ids.is_empty() {
+            if candidate_ids.is_empty() || running_count >= cfg.max_active_downloads.max(1) {
                 continue;
             }
 
-            // Light connectivity check before auto-resuming failed network jobs.
+            let mut slots = cfg.max_active_downloads.max(1).saturating_sub(running_count);
+
             let needs_net_check = candidate_ids.iter().any(|(_, s)| s == "failed");
             let online = if needs_net_check {
                 state
@@ -360,6 +402,9 @@ fn spawn_scheduler_and_resume_watcher(state: UiState) {
             };
 
             for (id, st) in candidate_ids {
+                if slots == 0 {
+                    break;
+                }
                 if st == "failed" && !online {
                     continue;
                 }
@@ -388,6 +433,7 @@ fn spawn_scheduler_and_resume_watcher(state: UiState) {
                         job.source,
                     )
                     .await;
+                    slots = slots.saturating_sub(1);
                 }
             }
         }
@@ -537,6 +583,9 @@ async fn api_status(State(state): State<UiState>) -> Json<serde_json::Value> {
         "schedule_start": cfg.schedule_start,
         "schedule_end": cfg.schedule_end,
         "within_schedule": cfg.within_schedule_now(),
+        "max_active_downloads": cfg.max_active_downloads,
+        "category_folders": cfg.category_folders,
+        "notify_sound": cfg.notify_sound,
         "github_repo": cfg.github.repo,
         "github_token_configured": cfg.github_token().is_some(),
         "endpoints": cfg.endpoints,
@@ -557,6 +606,9 @@ async fn api_settings_get(State(state): State<UiState>) -> Json<serde_json::Valu
         "schedule_start": cfg.schedule_start,
         "schedule_end": cfg.schedule_end,
         "within_schedule": cfg.within_schedule_now(),
+        "max_active_downloads": cfg.max_active_downloads,
+        "category_folders": cfg.category_folders,
+        "notify_sound": cfg.notify_sound,
         "github_repo": cfg.github.repo,
         "r2_public_url": cfg.r2_public_url,
         "oracle_peer_url": cfg.oracle_peer_url,
@@ -607,6 +659,15 @@ async fn api_settings_set(
                 cfg.download_dir = pb;
             }
         }
+        if let Some(mad) = req.max_active_downloads {
+            cfg.max_active_downloads = mad.clamp(1, 16);
+        }
+        if let Some(cf) = req.category_folders {
+            cfg.category_folders = cf;
+        }
+        if let Some(ns) = req.notify_sound {
+            cfg.notify_sound = ns;
+        }
         if let Some(repo) = req.github_repo {
             cfg.github.repo = repo.trim().to_string();
         }
@@ -648,6 +709,9 @@ async fn api_settings_set(
             "schedule_start": snapshot.schedule_start,
             "schedule_end": snapshot.schedule_end,
             "within_schedule": snapshot.within_schedule_now(),
+            "max_active_downloads": snapshot.max_active_downloads,
+            "category_folders": snapshot.category_folders,
+            "notify_sound": snapshot.notify_sound,
             "github_repo": snapshot.github.repo,
             "r2_public_url": snapshot.r2_public_url,
             "oracle_peer_url": snapshot.oracle_peer_url,
@@ -881,18 +945,28 @@ async fn spawn_direct_job(
         max_retries: cfg.max_retries,
         retry_backoff_secs: cfg.retry_backoff_secs,
         lan_peer_url: None,
-        output_name,
+        output_name: output_name.clone(),
         mirrors,
         headers,
         expected_sha256,
         limiter: Some(state.limiter.clone()),
     };
 
+    let target_dir = {
+        let name_for_cat = output_name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| guess_name_from_url(&url));
+        let cat = classify_category(&name_for_cat, None);
+        resolve_save_dir(&cfg, &cat)
+    };
+
     tokio::spawn(async move {
         let res = download_direct(
             &state.client,
             &url,
-            &cfg.download_dir,
+            &target_dir,
             &opts,
             Some(progress.clone()),
         )
@@ -1078,24 +1152,37 @@ async fn handle_add_direct(
     let auto_tune = req.auto_tune.unwrap_or(cfg.auto_concurrency);
     let source = req.source.unwrap_or_else(|| default_source.to_string());
 
-    // Queue as "scheduled" if requested OR schedule is active and we're outside the window.
+    // Queue as "scheduled" if requested outside window OR "queued" if max simultaneous reached.
     let should_schedule = req.scheduled.unwrap_or(false) && !cfg.within_schedule_now();
-    if should_schedule {
+    let active_now = {
+        let list = state.jobs.read().await;
+        list.iter().filter(|j| j.status == "running").count()
+    };
+    let should_queue = !should_schedule && active_now >= cfg.max_active_downloads.max(1);
+    if should_schedule || should_queue {
         let initial_name = candidate_name;
+        let cat = classify_category(&initial_name, None);
+        let save_dir = resolve_save_dir(&cfg, &cat);
         if headers.referer.is_some() || headers.cookie.is_some() || headers.user_agent.is_some() {
             state.session_headers.write().await.insert(id.clone(), headers);
         }
+        let st = if should_schedule { "scheduled" } else { "queued" };
+        let note = if should_schedule {
+            format!("Waiting for schedule ({}–{})", cfg.schedule_start, cfg.schedule_end)
+        } else {
+            format!("Queued (max {} simultaneous)", cfg.max_active_downloads.max(1))
+        };
         state.jobs.write().await.insert(
             0,
             TrackedJob {
                 id: id.clone(),
                 kind: "direct".to_string(),
-                category: classify_category(&initial_name, None),
+                category: cat,
                 file_name: initial_name,
                 target: trimmed_url,
                 mirrors: req.mirrors,
-                save_path: cfg.download_dir.display().to_string(),
-                status: "scheduled".to_string(),
+                save_path: save_dir.display().to_string(),
+                status: st.to_string(),
                 progress_pct: 0.0,
                 done_bytes: 0,
                 total_bytes: 0,
@@ -1105,7 +1192,7 @@ async fn handle_add_direct(
                 chunks_total: 0,
                 concurrency,
                 auto_tune,
-                tuning_note: format!("Waiting for schedule ({}–{})", cfg.schedule_start, cfg.schedule_end),
+                tuning_note: note.clone(),
                 resumable: true,
                 source,
                 lan_peer: None,
@@ -1113,14 +1200,14 @@ async fn handle_add_direct(
                 sha256: None,
                 hash_status: "none".to_string(),
                 segments: Vec::new(),
-                message: format!("Scheduled ({}–{})", cfg.schedule_start, cfg.schedule_end),
+                message: note,
                 created_at: chrono::Utc::now().to_rfc3339(),
             },
         );
         persist_jobs(&state).await;
         return (
             StatusCode::ACCEPTED,
-            Json(serde_json::json!({ "ok": true, "id": id, "scheduled": true })),
+            Json(serde_json::json!({ "ok": true, "id": id, "scheduled": should_schedule, "queued": should_queue })),
         );
     }
 
@@ -1155,7 +1242,7 @@ async fn api_extension_add(
     State(state): State<UiState>,
     Json(req): Json<DirectFetchReq>,
 ) -> impl IntoResponse {
-    // IDM-style confirmation popup (default for Chrome captures unless confirm: false).
+    // Confirmation dialog (default for browser captures unless confirm: false).
     if req.confirm.unwrap_or(false) {
         let trimmed_url = req.url.trim().to_string();
         if trimmed_url.is_empty() {
@@ -1665,6 +1752,166 @@ async fn api_job_delete(
         StatusCode::OK,
         Json(serde_json::json!({ "ok": true, "deleted_file": deleted_file })),
     )
+}
+
+async fn api_fetch_batch(
+    State(state): State<UiState>,
+    Json(req): Json<BatchFetchReq>,
+) -> impl IntoResponse {
+    let mut added = 0usize;
+    let mut duplicates = 0usize;
+    for raw in req.urls {
+        let u = raw.trim().to_string();
+        if !u.starts_with("http://") && !u.starts_with("https://") {
+            continue;
+        }
+        let sub = DirectFetchReq {
+            url: u,
+            output_name: None,
+            concurrency: req.concurrency,
+            auto_tune: req.auto_tune,
+            mirrors: Vec::new(),
+            expected_sha256: None,
+            headers: None,
+            scheduled: req.scheduled,
+            confirm: Some(false),
+            source: Some("app".to_string()),
+        };
+        let (_st, json) = handle_add_direct(state.clone(), sub, "app").await;
+        if json.0.get("duplicate").and_then(|v| v.as_bool()).unwrap_or(false) {
+            duplicates += 1;
+        } else if json.0.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+            added += 1;
+        }
+    }
+    (
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({ "ok": true, "added": added, "duplicates": duplicates })),
+    )
+}
+
+async fn api_job_update_url(
+    State(state): State<UiState>,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateUrlReq>,
+) -> impl IntoResponse {
+    let new_url = req.url.trim().to_string();
+    if !new_url.starts_with("http://") && !new_url.starts_with("https://") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "Enter a valid http/https URL" })),
+        );
+    }
+    let maybe_job = {
+        let mut list = state.jobs.write().await;
+        if let Some(j) = list.iter_mut().find(|j| j.id == id) {
+            j.target = new_url.clone();
+            j.message = "Download link refreshed".to_string();
+            Some(j.clone())
+        } else {
+            None
+        }
+    };
+    let Some(job) = maybe_job else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "ok": false, "error": "job not found" })),
+        );
+    };
+    let state_path = PathBuf::from(format!("{}.cbstate.json", job.save_path));
+    if state_path.is_file() {
+        if let Ok(raw) = std::fs::read_to_string(&state_path) {
+            if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("url".to_string(), serde_json::Value::String(new_url.clone()));
+                    if let Ok(updated) = serde_json::to_string(&val) {
+                        let _ = write_atomic(&state_path, updated.as_bytes());
+                    }
+                }
+            }
+        }
+    }
+    persist_jobs(&state).await;
+
+    if req.resume.unwrap_or(true) && job.kind == "direct" && job.status != "running" {
+        let headers = state
+            .session_headers
+            .read()
+            .await
+            .get(&job.id)
+            .cloned()
+            .unwrap_or_default();
+        spawn_direct_job(
+            state,
+            job.id,
+            new_url,
+            Some(job.file_name),
+            job.concurrency.clamp(1, 32),
+            job.auto_tune,
+            job.mirrors,
+            job.expected_sha256,
+            headers,
+            job.source,
+        )
+        .await;
+    }
+
+    (StatusCode::OK, Json(serde_json::json!({ "ok": true })))
+}
+
+async fn api_jobs_pause_all(State(state): State<UiState>) -> impl IntoResponse {
+    let mut paused = 0usize;
+    let handles = state.handles.read().await;
+    for h in handles.values() {
+        h.paused.store(true, Ordering::Relaxed);
+        paused += 1;
+    }
+    (StatusCode::OK, Json(serde_json::json!({ "ok": true, "paused": paused })))
+}
+
+async fn api_jobs_resume_all(State(state): State<UiState>) -> impl IntoResponse {
+    let cfg = state.cfg.read().await.clone();
+    let max_active = cfg.max_active_downloads.max(1);
+    let (running, candidates): (usize, Vec<TrackedJob>) = {
+        let list = state.jobs.read().await;
+        let run = list.iter().filter(|j| j.status == "running").count();
+        let cands = list
+            .iter()
+            .filter(|j| j.kind == "direct" && (j.status == "paused" || j.status == "failed" || j.status == "queued"))
+            .cloned()
+            .collect();
+        (run, cands)
+    };
+    let mut slots = max_active.saturating_sub(running);
+    let mut resumed = 0usize;
+    for job in candidates {
+        if slots == 0 {
+            break;
+        }
+        let headers = state
+            .session_headers
+            .read()
+            .await
+            .get(&job.id)
+            .cloned()
+            .unwrap_or_default();
+        spawn_direct_job(
+            state.clone(),
+            job.id,
+            job.target,
+            Some(job.file_name),
+            job.concurrency.clamp(1, 32),
+            job.auto_tune,
+            job.mirrors,
+            job.expected_sha256,
+            headers,
+            job.source,
+        )
+        .await;
+        slots = slots.saturating_sub(1);
+        resumed += 1;
+    }
+    (StatusCode::OK, Json(serde_json::json!({ "ok": true, "resumed": resumed })))
 }
 
 async fn api_jobs_clear_completed(

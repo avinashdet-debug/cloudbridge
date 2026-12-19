@@ -45,7 +45,9 @@ jobs:
           Copy-Item "config.example.toml" $stage\
           Copy-Item "README.md" $stage\
           Copy-Item "LICENSE" $stage\
+          Copy-Item "installer\cloudbridge.ico" $stage\
           Copy-Item "extension" "$stage\extension" -Recurse
+          Copy-Item "extension-firefox" "$stage\extension-firefox" -Recurse
 
           New-Item -ItemType Directory -Path "release_out" -Force | Out-Null
           $zipPath = "release_out\$pkgName.zip"

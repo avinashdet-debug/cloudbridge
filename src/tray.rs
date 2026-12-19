@@ -1,13 +1,16 @@
 //! Native Windows system tray icon (zero heavy frameworks — pure Win32 via windows-sys).
-//! Keeps CloudBridge visible beside the Windows clock like IDM when the app window is closed.
+//! Keeps CloudBridge visible beside the Windows clock when the app window is closed.
 
 #[cfg(target_os = "windows")]
 mod win {
     use crate::ui::open_app_window;
     use std::ffi::OsStr;
+    use std::io::Write;
+    use std::net::TcpStream;
     use std::os::windows::ffi::OsStrExt;
     use std::path::PathBuf;
     use std::sync::OnceLock;
+    use std::time::Duration;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Shell::{
@@ -25,9 +28,26 @@ mod win {
     const WM_TRAYICON: u32 = WM_APP + 101;
     const TRAY_UID: u32 = 1;
     const CMD_OPEN: usize = 1001;
-    const CMD_DOWNLOADS: usize = 1002;
-    const CMD_EXTENSION: usize = 1003;
-    const CMD_EXIT: usize = 1004;
+    const CMD_PAUSE_ALL: usize = 1002;
+    const CMD_RESUME_ALL: usize = 1003;
+    const CMD_DOWNLOADS: usize = 1004;
+    const CMD_EXTENSION: usize = 1005;
+    const CMD_EXIT: usize = 1006;
+
+    fn post_local(port: u16, path: &'static str) {
+        std::thread::spawn(move || {
+            let addr = format!("127.0.0.1:{}", port);
+            if let Some(mut stream) = addr.parse().ok().and_then(|sa| {
+                TcpStream::connect_timeout(&sa, Duration::from_secs(2)).ok()
+            }) {
+                let req = format!(
+                    "POST {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    path, port
+                );
+                let _ = stream.write_all(req.as_bytes());
+            }
+        });
+    }
 
     struct TrayContext {
         url: String,
@@ -104,11 +124,17 @@ mod win {
                 let menu = CreatePopupMenu();
                 if !menu.is_null() {
                     let s_open = to_wide("Open CloudBridge");
+                    let s_pause = to_wide("Pause All Downloads");
+                    let s_resume = to_wide("Resume All Downloads");
                     let s_dl = to_wide("Open Downloads Folder");
-                    let s_ext = to_wide("Chrome Extension Folder");
+                    let s_ext = to_wide("Browser Extensions Folder");
                     let s_exit = to_wide("Exit CloudBridge");
 
                     AppendMenuW(menu, MF_STRING, CMD_OPEN, s_open.as_ptr());
+                    AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+                    AppendMenuW(menu, MF_STRING, CMD_PAUSE_ALL, s_pause.as_ptr());
+                    AppendMenuW(menu, MF_STRING, CMD_RESUME_ALL, s_resume.as_ptr());
+                    AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
                     AppendMenuW(menu, MF_STRING, CMD_DOWNLOADS, s_dl.as_ptr());
                     AppendMenuW(menu, MF_STRING, CMD_EXTENSION, s_ext.as_ptr());
                     AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
@@ -129,8 +155,16 @@ mod win {
                     DestroyMenu(menu);
 
                     if let Some(ctx) = TRAY_CTX.get() {
+                        let port: u16 = ctx
+                            .url
+                            .rsplit(':')
+                            .next()
+                            .and_then(|s| s.trim_end_matches('/').parse().ok())
+                            .unwrap_or(8787);
                         match cmd as usize {
                             CMD_OPEN => open_app_window(&ctx.url),
+                            CMD_PAUSE_ALL => post_local(port, "/api/jobs/pause-all"),
+                            CMD_RESUME_ALL => post_local(port, "/api/jobs/resume-all"),
                             CMD_DOWNLOADS => {
                                 let _ = std::fs::create_dir_all(&ctx.download_dir);
                                 let _ = open::that(&ctx.download_dir);

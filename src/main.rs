@@ -22,14 +22,14 @@ use std::path::PathBuf;
 #[command(
     name = "cloudbridge",
     version,
-    about = "CloudBridge — IDM-style open-source download manager with multi-segment acceleration, temporary Wi-Fi auto-resume, cloud workers, and Chrome extension."
+    about = "CloudBridge — Open-source multi-segment download manager with adaptive auto-tuning, temporary Wi-Fi auto-resume, cloud workers, and browser extensions."
 )]
 struct Cli {
     /// Optional path to config.toml
     #[arg(long, global = true)]
     config: Option<PathBuf>,
 
-    /// Launch directly without subcommand to open the IDM-style dashboard
+    /// Launch directly without subcommand to open the CloudBridge desktop window
     #[command(subcommand)]
     command: Option<Commands>,
 }

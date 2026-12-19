@@ -676,7 +676,7 @@ fn verify_or_compute_hash(
     }
 }
 
-/// Next-gen IDM download engine with:
+/// Turbo multi-segment download engine with:
 /// - Adaptive auto-concurrency (4 -> 8 -> 16 -> 24 -> 32 while throughput improves)
 /// - Multi-mirror racing (primary URL + mirrors)
 /// - Session-aware headers (`Referer`, `User-Agent`, `Cookie`)

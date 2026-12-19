@@ -1,129 +1,134 @@
+<div align="center">
+
 # CloudBridge
 
-Open-source **Windows-first Rust downloader** designed for **temporary Wi-Fi or local LAN connections** paired with **fast free cloud workers**.
+**High-speed, open-source Windows download manager written in Rust.**  
+Multi-segment acceleration · Adaptive auto-tuning · Browser extensions · LAN/USB offline transfer · Free cloud worker integration
 
-> **How it actually works (no physics myths):**  
-> A remote server can't bypass the speed limit of your physical Wi-Fi link or magically push data with zero connection. Instead, CloudBridge maximizes what's *actually* possible:
-> 1. **Offloads the slow/long fetch to a free fast cloud runner** (e.g., GitHub Actions, Oracle Cloud Always Free VPS) while your PC goes offline.
-> 2. **Shrinks the bytes before they touch your Wi-Fi** (optional archive filtering + `zstd` compression + SHA-256 content-addressed chunk deduplication).
-> 3. **Survives dropped temporary Wi-Fi** with parallel HTTP Range segments, persistent resume state, exponential backoff, and per-chunk SHA-256 verification.
-> 4. **Supports zero-internet local transfer** via Wi-Fi/LAN peer sharing (`serve-lan`) or USB sneakernet import (`unpack`).
+[![Release](https://img.shields.io/github/v/release/avinashdet-debug/cloudbridge?style=flat-square&color=38bdf8)](https://github.com/avinashdet-debug/cloudbridge/releases)
+[![Build](https://img.shields.io/github/actions/workflow/status/avinashdet-debug/cloudbridge/release.yml?branch=main&style=flat-square&label=Windows%20CI)](https://github.com/avinashdet-debug/cloudbridge/actions)
+[![License: MIT](https://img.shields.io/badge/License-MIT-34d399?style=flat-square)](LICENSE)
+[![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-f97316?style=flat-square)](https://www.rust-lang.org/)
 
----
-
-## Features
-
-- **Direct Fast Download (`fetch`)** — parallel HTTP Range downloader with persistent `.cbstate.json` resume across Wi-Fi disconnects.
-- **Free Cloud Worker (`cloud-submit` / `cloud-status`)** — dispatches `.github/workflows/cloud-fetch.yml` to fetch, filter, `zstd`-compress, chunk, and publish a SHA-256 `manifest.json` release.
-- **Manifest Pull (`pull`)** — checks local content-addressed cache first (dedup), tries an optional local Wi-Fi/LAN peer next (zero internet used), then pulls only missing chunks in parallel from the cloud.
-- **Fastest Server Benchmark (`bench`)** — measures TTFB latency and real streamed throughput (Mbps) across your configured cloud/CDN/LAN endpoints and ranks them fastest-first.
-- **Local Wi-Fi / LAN Peer Server (`serve-lan`)** — share cached chunks & manifests with another PC on the same Wi-Fi/hotspot without hitting the internet twice.
-- **Offline USB Import (`unpack`)** — verify chunks from a folder/USB drive, decompress `zstd`, and verify full-file SHA-256 atomically.
-- **Offline-Capable Local Web UI (`ui`)** — single-binary dark dashboard served on `http://127.0.0.1:8787` (no external CDN dependencies).
+</div>
 
 ---
 
-## Build on Windows (or Download Pre-Built Release)
+## Overview
 
-Download the latest **`cloudbridge-v*-windows-x64.zip`** directly from **[GitHub Releases](https://github.com/avinashdet-debug/cloudbridge/releases)** (includes `cloudbridge.exe`, silent launcher, and the Chrome/Edge extension) — or build from source:
+**CloudBridge** is a lightweight, privacy-first, open-source desktop download manager built in pure Rust (`tokio`, `reqwest` with `rustls`, `axum`, `zstd`, `sha2`, Win32 tray API). It pairs a native standalone desktop window and Windows system tray icon with Chromium and Firefox browser extensions, resilient exact-byte resume across dropped connections, and optional free cloud-worker offloading.
 
-Requires Rust (`cargo` / `rustc`).
+> **Reality Check:** No software can bypass your ISP plan's physical bandwidth limit or transfer internet bytes onto your PC with zero network usage. CloudBridge maximizes *real* speed and reliability through parallel range streaming, adaptive concurrency tuning, zero-loss resume, deduplication, compression, and local LAN/USB sharing.
+
+---
+
+## Key Features
+
+### Acceleration & Reliability
+- **Turbo Multi-Segment Engine (1–32 threads)** — persistent HTTP Range streaming with lock-free positional disk writes (`FileExt::seek_write` on Windows). Zero RAM buffering and zero lost progress if Wi-Fi drops.
+- **Dynamic Work-Stealing** — when a thread finishes its byte slice early, it splits the largest remaining active slice in half to eliminate tail slowdowns.
+- **Adaptive Auto-Concurrency** — starts at `4` threads and scales `4 → 8 → 16 → 24 → 32` only while throughput climbs ≥ 10%; backs off automatically when servers throttle or return retries.
+- **Multi-Mirror Racing** — supply multiple identical mirror URLs for a single file; workers dynamically route around slow or failing mirrors.
+- **Duplicate-Download Guard** — prevents accidental double-downloads by exact URL, base path (even when signed query tokens rotate), and filename.
+- **Refresh Expired Download Link** — paste a fresh signed URL into any paused/failed download and resume from the exact byte already saved on disk.
+
+### Desktop Experience & Queue Control
+- **Native Standalone App Window** — opens in its own dedicated window (no browser tabs or address bar) via `CloudBridge` Desktop / Start Menu shortcuts.
+- **Windows System Tray Icon** — stays beside the clock when closed, with right-click controls for **Open CloudBridge**, **Pause All Downloads**, **Resume All Downloads**, **Open Downloads Folder**, **Browser Extensions Folder**, and **Exit**.
+- **Full Queue Management** — `Select All` & row checkboxes, bulk **Resume / Pause / Delete Selected**, **Clear Completed**, **Clear All**, optional **Also delete files**, **Search & Sort**, and **Batch URL import** (paste list or `.txt` file).
+- **Drag-and-Drop URLs** — drop any link straight onto the CloudBridge window.
+- **Max Simultaneous Downloads** — configurable concurrency limit (`1–16` files at once) with automatic **Queued** state promotion.
+- **Auto-Sort Category Folders** *(optional)* — automatically organizes downloads into `Videos & Audio`, `Compressed`, `Programs`, `Documents`, and `General`.
+- **Bandwidth Limiter & Off-Peak Scheduler** — live token-bucket speed cap (Mbps) and local-time schedule window (supports overnight windows like `01:00–06:00`).
+- **SHA-256 Verification** — automatic digest computation (≤ 128 MB) and optional expected-hash check with click-to-copy badge.
+- **Persistent Queue & Reconnect Auto-Resume** — saves queue state atomically to `%LOCALAPPDATA%\CloudBridge\jobs.json` and auto-resumes failed network jobs when Wi-Fi returns.
+- **Completion Chime** — optional subtle audio alert and toast notification when a transfer finishes.
+
+### All-Browser Extension Support
+- **Chromium Browsers** (`extension/`): Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, and Arc.
+- **Gecko Browsers** (`extension-firefox/`): Mozilla Firefox, Zen, LibreWolf, and Floorp.
+- **Download File Info Popup** — intercepts downloads and opens a compact native confirmation dialog (**Start Download**, **Download Later**, **Cancel**) instead of redirecting to a browser tab.
+- **Session-Aware Headers** — securely forwards `Referer`, `User-Agent`, and `Cookie` to `127.0.0.1:8787` (kept strictly in RAM, never written to disk).
+- **Header Sniffer & Badge** — detects direct media and large attachments on the current page.
+- **Floating Video Button** — clean Shadow DOM download pill over direct `http(s)` `<video>` tags.
+- **Site Exclusions & Min-Size Filter** — skip specific domains or files below a chosen MB threshold right from the extension popup.
+
+*(Note: In-memory `blob:` URLs, segmented `.m3u8`/`.mpd` streams, and DRM-protected media are intentionally not captured.)*
+
+### Cloud Worker, Dedup Cache & Zero-Internet Transfer
+- **Free Cloud Worker (`.github/workflows/cloud-fetch.yml`)** — offload slow/expiring downloads or large archives to a GitHub Actions runner; optionally keep only a subpath inside `.zip`/`.tar*`, compress with `zstd`, split into SHA-256-verified chunks, and publish a `manifest.json` release.
+- **Cloudflare R2 & Oracle Always Free Ready** — plug in your R2 public URL or Oracle Always Free peer directly inside **Settings** for automatic benchmarking and chunk pulls.
+- **Local LAN / Wi-Fi Peer Server (`serve-lan`)** — share cached chunks across devices on the same Wi-Fi/hotspot with zero internet data used.
+- **Offline USB Import (`pack` / `unpack`)** — compress, split, transport by USB drive, verify SHA-256, and reassemble atomically on an offline PC.
+
+---
+
+## Installation (Windows)
+
+### Option 1 — Windows Installer (Recommended)
+1. Download **`cloudbridge-v*-windows-x64.zip`** from **[GitHub Releases](https://github.com/avinashdet-debug/cloudbridge/releases)** (or run `installer\CloudBridge.iss` with Inno Setup 6 to generate `CloudBridge-Setup-v*.exe`).
+2. Run setup — it installs to `%LOCALAPPDATA%\Programs\CloudBridge` (no admin required), creates Desktop & Start Menu shortcuts, and enables silent Windows auto-startup.
+3. Uninstalling from Windows **Installed apps** cleanly stops the background engine and removes startup entries.
+
+### Option 2 — Build From Source
+Requires Rust (`stable`). On Windows GNU toolchain, install WinLibs MinGW-w64 (`winget install BrechtSanders.WinLibs.POSIX.UCRT`).
 
 ```powershell
+git clone https://github.com/avinashdet-debug/cloudbridge.git
+cd cloudbridge
 cargo build --release
 ```
 
-The single native binary will be at:
-```text
-target\release\cloudbridge.exe
-```
+Double-click **`Start-CloudBridge-Hidden.vbs`** to launch silently (or run `target\release\cloudbridge.exe`).
 
 ---
 
-## Quick Start (Simple IDM Style — No CLI Needed)
+## Browser Extension Setup
 
-1. Double-click **`Start-CloudBridge-Hidden.vbs`** for silent launch (or **`Start-CloudBridge.bat`** to see logs, or run `target\release\cloudbridge.exe`).
-2. The **CloudBridge IDM Dashboard** opens automatically at `http://127.0.0.1:8787`.
-3. Paste any URL into the top bar and press **Enter** — click any row to watch the live multi-segment thread map & speed graph.
-
-### Add the Extension to Any Browser (IDM-Style Popup Dialog)
-**Chrome / Edge / Brave / Opera / Vivaldi / Arc:**
+### Chrome / Edge / Brave / Opera / Vivaldi / Arc
 1. Open `chrome://extensions` (or `edge://extensions`, `brave://extensions`, `opera://extensions`, `vivaldi://extensions`).
-2. Enable **Developer mode** (top-right).
-3. Click **Load unpacked** and select **`extension`** inside your CloudBridge install folder (`%LOCALAPPDATA%\Programs\CloudBridge\extension` or this repo).
+2. Turn **ON Developer mode** (top-right).
+3. Click **Load unpacked** and select the **`extension`** folder inside your CloudBridge install directory (`%LOCALAPPDATA%\Programs\CloudBridge\extension` or this repo).
 
-**Firefox / Zen / LibreWolf / Floorp:**
+### Firefox / Zen / LibreWolf / Floorp
 1. Open `about:debugging#/runtime/this-firefox`.
 2. Click **Load Temporary Add-on…** and select **`extension-firefox\manifest.json`**.
 
-Now every download pops up the native **CloudBridge — Download File Info** dialog (**Start Download**, **Download Later**, **Cancel**) without opening a browser tab!
-
 ---
 
-## Advanced CLI (Optional)
+## CLI Reference (Optional)
 
-### 1. Initialize config
-```powershell
-cloudbridge init
-```
-Edit `config.toml` to customize `download_dir`, `cache_dir`, `concurrency`, `endpoints`, and optional `[github]` repo settings.
+CloudBridge also ships a full CLI for automation, cloud workers, LAN sharing, and offline USB transfer:
 
-### 2. Benchmark the fastest server on your current Wi-Fi
 ```powershell
-cloudbridge bench
-```
-
-### 3. Open the local Web Dashboard
-```powershell
-cloudbridge ui
-```
-
-### 4. Direct download with temporary Wi-Fi resume
-```powershell
-cloudbridge fetch https://example.com/large-file.iso --concurrency 8
-```
-If Wi-Fi drops, re-run the exact same command and it resumes unfinished segments automatically.
-
-### 5. Use the free GitHub Actions cloud worker
-1. Fork or clone **[avinashdet-debug/cloudbridge](https://github.com/avinashdet-debug/cloudbridge)** (keeping `.github/workflows/cloud-fetch.yml`).
-2. Set `github.repo = "avinashdet-debug/cloudbridge"` (or your fork) in `config.toml` or inside **Settings**.
-3. Set your token in PowerShell: `$env:GITHUB_TOKEN = "ghp_..."` (needs `actions:write` / `repo` scope).
-4. Submit a job (your PC can disconnect right after):
-   ```powershell
-   cloudbridge cloud-submit https://example.com/dataset.tar.gz --extract-subpath "models/" --zstd-level 9
-   ```
-5. Check status & grab the manifest URL when your Wi-Fi reconnects:
-   ```powershell
-   cloudbridge cloud-status
-   cloudbridge pull "https://github.com/your-username/cloudbridge/releases/download/cb-XXXX/file.manifest.json"
-   ```
-
-### 6. Zero-internet LAN / Wi-Fi sharing
-On PC A (which already has the chunks):
-```powershell
-cloudbridge serve-lan --bind 0.0.0.0:9090
-```
-On PC B (on the same Wi-Fi/hotspot):
-```powershell
-cloudbridge pull path\or\url\to\file.manifest.json --lan-peer http://192.168.1.50:9090
-```
-
-### 7. Offline USB / folder import
-```powershell
-cloudbridge pack my-large-file.bin --out D:\usb_transfer --chunk-mb 16 --zstd-level 6
-# On the offline Windows PC:
-cloudbridge unpack D:\usb_transfer\my-large-file.bin.manifest.json --out C:\Downloads
+cloudbridge init                                          # Create default config.toml
+cloudbridge bench                                         # Benchmark cloud & CDN endpoints
+cloudbridge fetch <url> --concurrency 16                  # Parallel range download with resume
+cloudbridge pull <manifest_url_or_path> [--lan-peer URL]  # Pull verified zstd chunks (cache -> LAN -> cloud)
+cloudbridge pack <file> --out <dir> --zstd-level 6        # Compress & split into SHA-256 chunks
+cloudbridge unpack <manifest.json> --out <dir>            # Offline verify & reassemble from USB/folder
+cloudbridge cache-index <dir>                             # Index local files for chunk deduplication
+cloudbridge cache-stats                                   # View local chunk store statistics
+cloudbridge serve-lan --bind 0.0.0.0:9090                 # Share cached chunks over local Wi-Fi/LAN
+cloudbridge cloud-submit <url> [--extract-subpath path/]  # Dispatch GitHub Actions cloud worker
+cloudbridge cloud-status                                  # Inspect cloud worker runs & releases
+cloudbridge ui [--port 8787] [--no-open]                  # Start local desktop UI server
 ```
 
 ---
 
-## Using Other Free Cloud Backends
-CloudBridge's manifest format is completely cloud-agnostic (`version`, `file_name`, `original_sha256`, `chunks`, `base_url`). You can run `cloudbridge pack` on:
-- **Oracle Cloud Always Free VPS** (host chunks over Nginx/Caddy or `cloudbridge serve-lan`)
-- **Cloudflare R2** (10 GB free storage, zero egress fees)
-- **Any static HTTP/S3 host or local router/NAS**
+## Security & Privacy
+- Runs **100% locally** on `127.0.0.1:8787` — no telemetry, no analytics, no external accounts required.
+- Strict CORS policy allows **only** `http://127.0.0.1`, `http://localhost`, and browser extension origins (`chrome-extension://`, `moz-extension://`).
+- Session cookies and headers forwarded by extensions stay **strictly in memory** and are never written to `jobs.json`.
+- LAN server validates chunk hashes strictly (64-char hex) and blocks directory traversal attempts on manifest routes.
 
 ---
+
+## Contributing
+Pull requests and issues are welcome at **[github.com/avinashdet-debug/cloudbridge](https://github.com/avinashdet-debug/cloudbridge)**.  
+Please ensure `cargo check --release` passes with zero warnings and keep changes free of third-party trademarks.
 
 ## License
-MIT — open source. Please follow the Terms of Service of whichever cloud provider you use.
+Released under the **[MIT License](LICENSE)** — Copyright © 2026 **Avinash V**.  
+All code, UI, and assets are original open-source work. CloudBridge is an independent project and is not affiliated with any commercial download manager vendor.

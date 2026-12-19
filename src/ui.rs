@@ -899,33 +899,133 @@ async fn spawn_direct_job(
     });
 }
 
+fn url_without_query(url: &str) -> &str {
+    url.split('?').next().unwrap_or(url).trim_end_matches('/')
+}
+
 async fn handle_add_direct(
     state: UiState,
     req: DirectFetchReq,
     default_source: &str,
 ) -> (StatusCode, Json<serde_json::Value>) {
-    if req.url.trim().is_empty() {
+    let trimmed_url = req.url.trim().to_string();
+    if trimmed_url.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "ok": false, "error": "URL is required" })),
         );
     }
+
+    let candidate_name = req
+        .output_name
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| guess_name_from_url(&trimmed_url));
+    let candidate_base = url_without_query(&trimmed_url).to_ascii_lowercase();
+    let generic_name = candidate_name.eq_ignore_ascii_case("download.bin");
+    let headers = req.headers.unwrap_or_default();
+
+    // Prevent duplicate downloads (exact URL, same non-generic filename, or same base path).
+    let existing_match = {
+        let list = state.jobs.read().await;
+        list.iter()
+            .find(|j| {
+                if j.kind != "direct" {
+                    return false;
+                }
+                let exact_url = j.target.trim() == trimmed_url;
+                let same_file = !generic_name && j.file_name.eq_ignore_ascii_case(&candidate_name);
+                let same_base = !generic_name
+                    && url_without_query(&j.target).eq_ignore_ascii_case(&candidate_base);
+
+                match j.status.as_str() {
+                    "running" | "paused" | "scheduled" => exact_url || same_file || same_base,
+                    "completed" => exact_url && PathBuf::from(&j.save_path).is_file(),
+                    _ => false,
+                }
+            })
+            .cloned()
+    };
+
+    if let Some(existing) = existing_match {
+        if existing.status == "running" {
+            return (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "ok": true,
+                    "duplicate": true,
+                    "status": "running",
+                    "id": existing.id,
+                    "message": format!("Already downloading: {}", existing.file_name),
+                })),
+            );
+        }
+        if existing.status == "completed" {
+            return (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "ok": true,
+                    "duplicate": true,
+                    "status": "completed",
+                    "id": existing.id,
+                    "message": format!("Already downloaded: {}", existing.file_name),
+                })),
+            );
+        }
+        // If paused or scheduled, reuse & resume the existing entry instead of spawning a duplicate!
+        let cfg = state.cfg.read().await.clone();
+        let concurrency = req
+            .concurrency
+            .unwrap_or(existing.concurrency.max(cfg.concurrency))
+            .clamp(1, 32);
+        let auto_tune = req.auto_tune.unwrap_or(existing.auto_tune);
+        {
+            let mut list = state.jobs.write().await;
+            if let Some(j) = list.iter_mut().find(|j| j.id == existing.id) {
+                j.target = trimmed_url.clone();
+            }
+        }
+        spawn_direct_job(
+            state,
+            existing.id.clone(),
+            trimmed_url,
+            Some(existing.file_name.clone()),
+            concurrency,
+            auto_tune,
+            if req.mirrors.is_empty() {
+                existing.mirrors
+            } else {
+                req.mirrors
+            },
+            req.expected_sha256.or(existing.expected_sha256),
+            headers,
+            existing.source,
+        )
+        .await;
+        return (
+            StatusCode::ACCEPTED,
+            Json(serde_json::json!({
+                "ok": true,
+                "duplicate": true,
+                "resumed": true,
+                "status": "running",
+                "id": existing.id,
+                "message": format!("Resumed existing download: {}", existing.file_name),
+            })),
+        );
+    }
+
     let cfg = state.cfg.read().await.clone();
     let id = Uuid::new_v4().to_string();
     let concurrency = req.concurrency.unwrap_or(cfg.concurrency).clamp(1, 32);
     let auto_tune = req.auto_tune.unwrap_or(cfg.auto_concurrency);
-    let headers = req.headers.unwrap_or_default();
     let source = req.source.unwrap_or_else(|| default_source.to_string());
 
     // Queue as "scheduled" if requested OR schedule is active and we're outside the window.
     let should_schedule = req.scheduled.unwrap_or(false) && !cfg.within_schedule_now();
     if should_schedule {
-        let initial_name = req
-            .output_name
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| guess_name_from_url(req.url.trim()));
+        let initial_name = candidate_name;
         if headers.referer.is_some() || headers.cookie.is_some() || headers.user_agent.is_some() {
             state.session_headers.write().await.insert(id.clone(), headers);
         }
@@ -936,7 +1036,7 @@ async fn handle_add_direct(
                 kind: "direct".to_string(),
                 category: classify_category(&initial_name, None),
                 file_name: initial_name,
-                target: req.url.trim().to_string(),
+                target: trimmed_url,
                 mirrors: req.mirrors,
                 save_path: cfg.download_dir.display().to_string(),
                 status: "scheduled".to_string(),
@@ -971,7 +1071,7 @@ async fn handle_add_direct(
     spawn_direct_job(
         state,
         id.clone(),
-        req.url.trim().to_string(),
+        trimmed_url,
         req.output_name.filter(|s| !s.trim().is_empty()),
         concurrency,
         auto_tune,

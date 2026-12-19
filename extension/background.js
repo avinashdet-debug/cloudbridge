@@ -1,6 +1,8 @@
 const API_BASE = "http://127.0.0.1:8787";
 const MIN_SNIFF_BYTES = 2 * 1024 * 1024; // 2 MB threshold for badge detection
+const DUPLICATE_WINDOW_MS = 15000;
 const detectedByTab = new Map(); // tabId -> [{ url, name, size, type, referer }]
+const recentCaptures = new Map(); // normalizedUrl -> timestamp
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.storage.local.get({ autoCapture: true, videoOverlay: true }, (data) => {
@@ -56,6 +58,26 @@ async function gatherSessionHeaders(url, refererHint) {
     // Gracefully skip if cookies API is unavailable for this URL.
   }
   return headers;
+}
+
+function normalizeUrlKey(url) {
+  try {
+    const u = new URL(url);
+    return `${u.origin}${u.pathname}`.toLowerCase();
+  } catch {
+    return String(url || "").split("?")[0].toLowerCase();
+  }
+}
+
+function isRecentDuplicate(url) {
+  const key = normalizeUrlKey(url);
+  const now = Date.now();
+  for (const [k, ts] of recentCaptures.entries()) {
+    if (now - ts > DUPLICATE_WINDOW_MS) recentCaptures.delete(k);
+  }
+  if (recentCaptures.has(key)) return true;
+  recentCaptures.set(key, now);
+  return false;
 }
 
 async function sendToCloudBridge(url, outputName, refererHint) {
@@ -193,6 +215,19 @@ chrome.downloads.onCreated.addListener((item) => {
     chrome.downloads.pause(item.id, () => {
       void chrome.runtime.lastError;
     });
+
+    // Skip rapid duplicate triggers for the exact same file.
+    if (isRecentDuplicate(url)) {
+      chrome.downloads.cancel(item.id, () => {
+        void chrome.runtime.lastError;
+        chrome.downloads.erase({ id: item.id }, () => {
+          void chrome.runtime.lastError;
+        });
+      });
+      notify("Duplicate Skipped", "Already sent to CloudBridge.");
+      return;
+    }
+
     try {
       const name = filenameFromPath(item.filename);
       const out = await sendToCloudBridge(url, name, item.referrer || null);
@@ -203,10 +238,14 @@ chrome.downloads.onCreated.addListener((item) => {
             void chrome.runtime.lastError;
           });
         });
-        notify(
-          "Captured by CloudBridge",
-          name ? `Downloading ${name} fast!` : "Downloading with adaptive acceleration!"
-        );
+        if (out.duplicate) {
+          notify("Already in CloudBridge", out.message || "Skipped duplicate download.");
+        } else {
+          notify(
+            "Captured by CloudBridge",
+            name ? `Downloading ${name} fast!` : "Downloading with adaptive acceleration!"
+          );
+        }
       } else {
         chrome.downloads.resume(item.id, () => {
           void chrome.runtime.lastError;

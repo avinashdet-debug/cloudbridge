@@ -1169,7 +1169,7 @@ async function startDirect(url, output_name, concurrency) {
   const d = await r.json();
   if (d.ok) {
     state.selectedId = d.id;
-    toast('Download started with parallel acceleration!');
+    toast(d.duplicate ? (d.message || 'Already in queue — duplicate skipped!') : 'Download started with parallel acceleration!');
     pollJobs();
   } else {
     toast(d.error || 'Could not start download');
@@ -1218,7 +1218,7 @@ async function submitModalDirect() {
   const d = await r.json();
   if (d.ok) {
     state.selectedId = d.id;
-    toast(d.scheduled ? 'Queued for off-peak schedule!' : 'Download started!');
+    toast(d.duplicate ? (d.message || 'Already in queue — duplicate skipped!') : (d.scheduled ? 'Queued for off-peak schedule!' : 'Download started!'));
     pollJobs();
   } else {
     toast(d.error || 'Could not start download');

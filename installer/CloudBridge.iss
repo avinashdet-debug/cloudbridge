@@ -49,7 +49,7 @@ Source: "..\extension-firefox\*"; DestDir: "{app}\extension-firefox"; Flags: ign
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}\{#MyAppName}"; Filename: "wscript.exe"; Parameters: """{app}\Start-CloudBridge-Hidden.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\cloudbridge.ico"; Comment: "Open CloudBridge Download Manager"
-Name: "{autoprograms}\{#MyAppName}\Chrome / Edge / Brave / Opera Extension"; Filename: "{app}\extension"; Comment: "Load unpacked folder in chrome://extensions"
+Name: "{autoprograms}\{#MyAppName}\Chromium Extension (Chrome, Edge, Brave, Opera)"; Filename: "{app}\extension"; Comment: "Load unpacked folder in chrome://extensions"
 Name: "{autoprograms}\{#MyAppName}\Firefox Extension"; Filename: "{app}\extension-firefox"; Comment: "Load temporary add-on in about:debugging"
 Name: "{autoprograms}\{#MyAppName}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "wscript.exe"; Parameters: """{app}\Start-CloudBridge-Hidden.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\cloudbridge.ico"; Comment: "Open CloudBridge Download Manager"; Tasks: desktopicon

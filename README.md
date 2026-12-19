@@ -10,7 +10,7 @@ Multi-segment acceleration · Adaptive auto-tuning · Browser extensions · LAN/
 [![License: MIT](https://img.shields.io/badge/License-MIT-34d399?style=flat-square)](LICENSE)
 [![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-f97316?style=flat-square)](https://www.rust-lang.org/)
 
-### [⬇ Direct Download — CloudBridge Setup v0.5.0 (.exe)](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.5.0/CloudBridge-Setup-v0.5.0.exe)
+### [⬇ Direct Download — CloudBridge Setup v0.6.0 (.exe)](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.6.0/CloudBridge-Setup-v0.6.0.exe)
 
 </div>
 
@@ -80,14 +80,14 @@ Multi-segment acceleration · Adaptive auto-tuning · Browser extensions · LAN/
 
 | Package | Direct Download | Notes |
 | --- | --- | --- |
-| **Windows Installer (`.exe`)** | **[CloudBridge-Setup-v0.5.0.exe](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.5.0/CloudBridge-Setup-v0.5.0.exe)** | Recommended · Auto-startup, Desktop & Start Menu shortcuts, bundled extensions (4.71 MB) |
-| **Portable Build (`.zip`)** | [cloudbridge-v0.5.0-windows-x64.zip](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.5.0/cloudbridge-v0.5.0-windows-x64.zip) | No installer needed |
-| **Chromium Extension (`.zip`)** | [cloudbridge-chromium-v0.5.0.zip](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.5.0/cloudbridge-chromium-v0.5.0.zip) | Chrome, Edge, Brave, Opera, Vivaldi, Arc |
-| **Firefox Extension (`.xpi`)** | [cloudbridge-firefox-v0.5.0.xpi](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.5.0/cloudbridge-firefox-v0.5.0.xpi) | Firefox, Zen, LibreWolf, Floorp |
+| **Windows Installer (`.exe`)** | **[CloudBridge-Setup-v0.6.0.exe](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.6.0/CloudBridge-Setup-v0.6.0.exe)** | Recommended · Auto-startup, Desktop & Start Menu shortcuts, bundled extensions (4.72 MB) |
+| **Portable Build (`.zip`)** | [cloudbridge-v0.6.0-windows-x64.zip](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.6.0/cloudbridge-v0.6.0-windows-x64.zip) | No installer needed |
+| **Chromium Extension (`.zip`)** | [cloudbridge-chromium-v0.6.0.zip](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.6.0/cloudbridge-chromium-v0.6.0.zip) | Chrome, Edge, Brave, Opera, Vivaldi, Arc |
+| **Firefox Extension (`.xpi`)** | [cloudbridge-firefox-v0.6.0.xpi](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.6.0/cloudbridge-firefox-v0.6.0.xpi) | Firefox, Zen, LibreWolf, Floorp |
 
-`CloudBridge-Setup-v0.5.0.exe` SHA-256: `daee88ac5cc85a6f29d4e4539dc15b4a7bf529238a3e91d34dda528061fcdedb`
+`CloudBridge-Setup-v0.6.0.exe` SHA-256: `544470ea2491624b9634a0fea7f7c174eddc91df3b9ef85090d72ae0da14a686`
 
-1. Download and run **[CloudBridge-Setup-v0.5.0.exe](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.5.0/CloudBridge-Setup-v0.5.0.exe)** from **[GitHub Releases](https://github.com/avinashdet-debug/cloudbridge/releases/tag/v0.5.0)**.
+1. Download and run **[CloudBridge-Setup-v0.6.0.exe](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.6.0/CloudBridge-Setup-v0.6.0.exe)** from **[GitHub Releases](https://github.com/avinashdet-debug/cloudbridge/releases/tag/v0.6.0)**.
 2. Setup installs to `%LOCALAPPDATA%\Programs\CloudBridge` (no admin required), creates Desktop & Start Menu shortcuts, and enables silent Windows auto-startup.
 3. Uninstalling from Windows **Installed apps** cleanly stops the background engine and removes startup entries.
 

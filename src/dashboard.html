@@ -700,36 +700,31 @@
   </div>
 </div>
 
-<!-- Chrome Extension Modal -->
+<!-- Browser Extension Modal -->
 <div class="modal-bg" id="extModal" onclick="bgClose(event,'extModal')">
   <div class="modal">
     <div class="modal-head">
-      <h2>Add CloudBridge to Chrome / Edge</h2>
+      <h2>Add CloudBridge to Any Browser</h2>
       <button class="btn btn-icon" onclick="closeModal('extModal')">✕</button>
     </div>
     <p style="margin:0 0 8px;color:var(--muted);font-size:12.5px">
-      Automatically intercept any browser download or right-click any link, video, or image to download it at max multi-thread speed with Wi-Fi auto-resume.
+      Works with <strong>Chrome, Edge, Brave, Opera, Vivaldi, Arc &amp; Firefox</strong> — pops up the native IDM Download File Info dialog on every file download.
     </p>
     <div class="step-card">
       <div class="step-num">1</div>
       <div style="flex:1">
-        <div style="font-weight:600">Open Extensions page</div>
+        <div style="font-weight:600">Chrome / Edge / Brave / Opera / Vivaldi</div>
         <div class="code-box"><span>chrome://extensions</span><button class="btn btn-icon" onclick="copyText('chrome://extensions')">Copy</button></div>
-        <div style="font-size:11.5px;color:var(--muted)">Turn ON <strong>Developer mode</strong> (top-right toggle). Works on Edge (<code>edge://extensions</code>) &amp; Brave too.</div>
+        <div style="font-size:11.5px;color:var(--muted)">Turn ON <strong>Developer mode</strong> → <strong>Load unpacked</strong> → pick:<br>Also works at <code>edge://extensions</code>, <code>brave://extensions</code>, <code>opera://extensions</code>, <code>vivaldi://extensions</code>.</div>
+        <div class="code-box"><span id="extPathText">Loading…</span><button class="btn btn-icon" onclick="copyExtPath()">Copy</button></div>
       </div>
     </div>
     <div class="step-card">
       <div class="step-num">2</div>
       <div style="flex:1">
-        <div style="font-weight:600">Click "Load unpacked" and pick this folder</div>
-        <div class="code-box"><span id="extPathText">Loading…</span><button class="btn btn-icon" onclick="copyExtPath()">Copy</button></div>
-      </div>
-    </div>
-    <div class="step-card">
-      <div class="step-num">3</div>
-      <div style="flex:1">
-        <div style="font-weight:600">Done!</div>
-        <div style="font-size:12px;color:var(--muted)">Every download you start in Chrome now routes into CloudBridge automatically. Toggle auto-capture anytime from the extension popup.</div>
+        <div style="font-weight:600">Firefox / Zen / LibreWolf / Floorp</div>
+        <div class="code-box"><span>about:debugging#/runtime/this-firefox</span><button class="btn btn-icon" onclick="copyText('about:debugging#/runtime/this-firefox')">Copy</button></div>
+        <div style="font-size:11.5px;color:var(--muted)">Click <strong>Load Temporary Add-on…</strong> and select <code>extension-firefox\manifest.json</code> inside your CloudBridge install folder.</div>
       </div>
     </div>
     <div style="display:flex;justify-content:flex-end;margin-top:14px">

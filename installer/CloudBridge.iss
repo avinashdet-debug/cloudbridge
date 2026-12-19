@@ -32,7 +32,8 @@ LicenseFile=..\LICENSE
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "autostart"; Description: "Start CloudBridge silently when Windows starts (recommended for Chrome capture)"; GroupDescription: "Startup:"
+Name: "autostart"; Description: "Start CloudBridge silently when Windows starts (recommended for browser capture)"; GroupDescription: "Startup:"
+Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional icons:"
 
 [Files]
 Source: "..\target\release\cloudbridge.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -44,11 +45,14 @@ Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "cloudbridge.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\extension\*"; DestDir: "{app}\extension"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\extension-firefox\*"; DestDir: "{app}\extension-firefox"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}\{#MyAppName}"; Filename: "wscript.exe"; Parameters: """{app}\Start-CloudBridge-Hidden.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\cloudbridge.ico"; Comment: "Open CloudBridge Download Manager"
-Name: "{autoprograms}\{#MyAppName}\Chrome Extension Folder"; Filename: "{app}\extension"; Comment: "Load unpacked folder in chrome://extensions"
+Name: "{autoprograms}\{#MyAppName}\Chrome / Edge / Brave / Opera Extension"; Filename: "{app}\extension"; Comment: "Load unpacked folder in chrome://extensions"
+Name: "{autoprograms}\{#MyAppName}\Firefox Extension"; Filename: "{app}\extension-firefox"; Comment: "Load temporary add-on in about:debugging"
 Name: "{autoprograms}\{#MyAppName}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "wscript.exe"; Parameters: """{app}\Start-CloudBridge-Hidden.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\cloudbridge.ico"; Comment: "Open CloudBridge Download Manager"; Tasks: desktopicon
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "CloudBridge"; ValueData: "wscript.exe ""{app}\Start-CloudBridge-Background.vbs"""; Flags: uninsdeletevalue; Tasks: autostart

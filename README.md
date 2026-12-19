@@ -46,11 +46,17 @@ target\release\cloudbridge.exe
 2. The **CloudBridge IDM Dashboard** opens automatically at `http://127.0.0.1:8787`.
 3. Paste any URL into the top bar and press **Enter** — click any row to watch the live multi-segment thread map & speed graph.
 
-### Add the Chrome / Edge / Brave Extension (Auto-Capture Any Download)
-1. Open `chrome://extensions` (or `edge://extensions`).
+### Add the Extension to Any Browser (IDM-Style Popup Dialog)
+**Chrome / Edge / Brave / Opera / Vivaldi / Arc:**
+1. Open `chrome://extensions` (or `edge://extensions`, `brave://extensions`, `opera://extensions`, `vivaldi://extensions`).
 2. Enable **Developer mode** (top-right).
-3. Click **Load unpacked** and select the **`extension`** folder inside this repo (`c:\Users\Avinash\Downloads\cloudbridge\extension`).
-4. Done! Any Chrome download (or right-click → *"Download with CloudBridge (Fast)"*) now routes straight into CloudBridge. Toggle auto-capture anytime from the extension popup.
+3. Click **Load unpacked** and select **`extension`** inside your CloudBridge install folder (`%LOCALAPPDATA%\Programs\CloudBridge\extension` or this repo).
+
+**Firefox / Zen / LibreWolf / Floorp:**
+1. Open `about:debugging#/runtime/this-firefox`.
+2. Click **Load Temporary Add-on…** and select **`extension-firefox\manifest.json`**.
+
+Now every download pops up the native **CloudBridge — Download File Info** dialog (**Start Download**, **Download Later**, **Cancel**) without opening a browser tab!
 
 ---
 

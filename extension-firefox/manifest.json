@@ -1,0 +1,51 @@
+{
+  "manifest_version": 3,
+  "name": "CloudBridge Downloader",
+  "version": "0.4.2",
+  "description": "Session-aware download capture, IDM-style Download File Info dialog, floating download button over direct videos, and multi-thread CloudBridge routing (Firefox, Zen, LibreWolf, Floorp).",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "cloudbridge@avinashv.dev",
+      "strict_min_version": "109.0"
+    }
+  },
+  "permissions": [
+    "downloads",
+    "contextMenus",
+    "storage",
+    "notifications",
+    "cookies",
+    "tabs",
+    "webRequest"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:8787/*",
+    "http://localhost:8787/*",
+    "<all_urls>"
+  ],
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "CloudBridge Downloader",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

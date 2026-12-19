@@ -3,6 +3,10 @@
 #define MyAppPublisher "Avinash V"
 #define MyAppURL "https://github.com/avinashdet-debug/cloudbridge"
 #define MyAppExeName "cloudbridge.exe"
+; After publishing to the official stores, paste your store IDs below so browsers
+; auto-prompt to enable the extension on next launch via documented external registry keys:
+#define ChromeStoreExtId ""
+#define EdgeStoreExtId ""
 
 [Setup]
 AppId={{8E3C2D6F-4B9A-4D7E-A1F2-9B5C3E7A1D04}
@@ -44,11 +48,13 @@ Source: "..\config.example.toml"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "cloudbridge.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "Setup-Browser-Extensions.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\extension\*"; DestDir: "{app}\extension"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\extension-firefox\*"; DestDir: "{app}\extension-firefox"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}\{#MyAppName}"; Filename: "wscript.exe"; Parameters: """{app}\Start-CloudBridge-Hidden.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\cloudbridge.ico"; Comment: "Open CloudBridge Download Manager"
+Name: "{autoprograms}\{#MyAppName}\Setup Browser Extensions"; Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\Setup-Browser-Extensions.ps1"""; WorkingDir: "{app}"; IconFilename: "{app}\cloudbridge.ico"; Comment: "Detect installed browsers and open their extension pages"
 Name: "{autoprograms}\{#MyAppName}\Chromium Extension (Chrome, Edge, Brave, Opera)"; Filename: "{app}\extension"; Comment: "Load unpacked folder in chrome://extensions"
 Name: "{autoprograms}\{#MyAppName}\Firefox Extension"; Filename: "{app}\extension-firefox"; Comment: "Load temporary add-on in about:debugging"
 Name: "{autoprograms}\{#MyAppName}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
@@ -56,9 +62,17 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "wscript.exe"; Parameters: """{app
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "CloudBridge"; ValueData: "wscript.exe ""{app}\Start-CloudBridge-Background.vbs"""; Flags: uninsdeletevalue; Tasks: autostart
+#if ChromeStoreExtId != ""
+Root: HKCU; Subkey: "Software\Google\Chrome\Extensions\{#ChromeStoreExtId}"; ValueType: string; ValueName: "update_url"; ValueData: "https://clients2.google.com/service/update2/crx"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\BraveSoftware\Brave-Browser\Extensions\{#ChromeStoreExtId}"; ValueType: string; ValueName: "update_url"; ValueData: "https://clients2.google.com/service/update2/crx"; Flags: uninsdeletekey
+#endif
+#if EdgeStoreExtId != ""
+Root: HKCU; Subkey: "Software\Microsoft\Edge\Extensions\{#EdgeStoreExtId}"; ValueType: string; ValueName: "update_url"; ValueData: "https://edge.microsoft.com/extensionwebstorebase/v1/crx"; Flags: uninsdeletekey
+#endif
 
 [Run]
 Filename: "wscript.exe"; Parameters: """{app}\Start-CloudBridge-Hidden.vbs"""; WorkingDir: "{app}"; Description: "Launch CloudBridge Download Manager now"; Flags: nowait postinstall skipifsilent
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\Setup-Browser-Extensions.ps1"""; WorkingDir: "{app}"; Description: "Open browser extension setup wizard (Chrome, Edge, Brave, Opera, Firefox)"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
 Filename: "taskkill.exe"; Parameters: "/F /IM cloudbridge.exe"; Flags: runhidden; RunOnceId: "StopCloudBridge"

@@ -73,6 +73,25 @@ fn parse_map_uri(line: &str) -> Option<String> {
     Some(rest[..end].to_string())
 }
 
+async fn sleep_interruptible(total: Duration, progress: Option<&ProgressHandle>) -> Result<()> {
+    let deadline = Instant::now() + total;
+    loop {
+        if let Some(p) = progress {
+            if p.is_cancelled() {
+                anyhow::bail!("{}", CANCELLED_SENTINEL);
+            }
+            if p.is_paused() {
+                anyhow::bail!("{}", PAUSED_SENTINEL);
+            }
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Ok(());
+        }
+        tokio::time::sleep((deadline - now).min(Duration::from_millis(120))).await;
+    }
+}
+
 pub async fn download_hls(
     client: &Client,
     playlist_url: &str,
@@ -271,9 +290,13 @@ pub async fn download_hls(
                         }
                     },
                     Ok(resp) => {
+                        let status = resp.status();
+                        if status.is_client_error() && status.as_u16() != 429 {
+                            anyhow::bail!("segment {} HTTP {}", idx, status);
+                        }
                         attempt += 1;
                         if attempt > max_retries {
-                            anyhow::bail!("segment {} HTTP {}", idx, resp.status());
+                            anyhow::bail!("segment {} HTTP {}", idx, status);
                         }
                     }
                     Err(e) => {
@@ -283,7 +306,11 @@ pub async fn download_hls(
                         }
                     }
                 }
-                tokio::time::sleep(Duration::from_millis(600 * attempt.min(5) as u64)).await;
+                sleep_interruptible(
+                    Duration::from_millis(600 * attempt.min(5) as u64),
+                    progress.as_ref(),
+                )
+                .await?;
             }
         });
     }
@@ -295,11 +322,14 @@ pub async fn download_hls(
             Ok(Err(e)) => {
                 if first_err.is_none() {
                     first_err = Some(e);
+                    join_set.abort_all();
                 }
             }
+            Err(e) if e.is_cancelled() => {}
             Err(e) => {
                 if first_err.is_none() {
                     first_err = Some(anyhow::anyhow!("HLS worker panicked: {}", e));
+                    join_set.abort_all();
                 }
             }
         }
@@ -311,7 +341,8 @@ pub async fn download_hls(
     }
 
     // Merge segments in strict sequence order atomically.
-    let tmp_out = out_dir.join(format!("{}.merging.tmp", file_name));
+    let merge_id = uuid::Uuid::new_v4().simple().to_string();
+    let tmp_out = out_dir.join(format!("{}.{}.merging.tmp", file_name, &merge_id[..8]));
     let mut merged = std::fs::File::create(&tmp_out)?;
     for idx in 0..total_segs {
         let seg_path = tmp_dir.join(format!("seg_{:06}.bin", idx));

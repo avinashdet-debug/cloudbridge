@@ -77,14 +77,21 @@ impl ChunkCache {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let tmp = path.with_extension("chunk.tmp");
+        let unique = uuid::Uuid::new_v4().simple().to_string();
+        let tmp = path.with_extension(format!("chunk.{}.tmp", &unique[..8]));
         std::fs::write(&tmp, data)
             .with_context(|| format!("failed writing chunk {}", tmp.display()))?;
         if path.exists() {
             let _ = std::fs::remove_file(&tmp);
             return Ok((hash, false));
         }
-        std::fs::rename(&tmp, &path)?;
+        if let Err(e) = std::fs::rename(&tmp, &path) {
+            let _ = std::fs::remove_file(&tmp);
+            if path.exists() {
+                return Ok((hash, false));
+            }
+            return Err(e.into());
+        }
         Ok((hash, true))
     }
 
@@ -104,12 +111,16 @@ impl ChunkCache {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let tmp = path.with_extension("chunk.tmp");
+        let unique = uuid::Uuid::new_v4().simple().to_string();
+        let tmp = path.with_extension(format!("chunk.{}.tmp", &unique[..8]));
         std::fs::write(&tmp, data)?;
         if path.exists() {
             let _ = std::fs::remove_file(&tmp);
-        } else {
-            std::fs::rename(&tmp, &path)?;
+        } else if let Err(e) = std::fs::rename(&tmp, &path) {
+            let _ = std::fs::remove_file(&tmp);
+            if !path.exists() {
+                return Err(e.into());
+            }
         }
         Ok(())
     }

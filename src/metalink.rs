@@ -12,12 +12,35 @@ pub struct MetalinkEntry {
     pub urls: Vec<String>,
 }
 
+fn find_open_tag(haystack: &str, tag: &str) -> Option<usize> {
+    let needle = format!("<{}", tag);
+    let mut offset = 0usize;
+    while let Some(pos) = haystack[offset..].find(&needle) {
+        let abs = offset + pos;
+        let after = abs + needle.len();
+        let next = haystack[after..].chars().next();
+        if matches!(next, Some('>' | '/' | ' ' | '\t' | '\r' | '\n')) {
+            return Some(abs);
+        }
+        offset = after;
+    }
+    None
+}
+
+fn unescape_xml(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+}
+
 /// Extracts all `<file>` entries from a Metalink v3 or v4 XML document.
 pub fn parse_metalink(xml: &str) -> Vec<MetalinkEntry> {
     let mut entries = Vec::new();
     let mut rest = xml;
 
-    while let Some(start_idx) = rest.find("<file") {
+    while let Some(start_idx) = find_open_tag(rest, "file") {
         let after_open = &rest[start_idx..];
         let Some(tag_end) = after_open.find('>') else {
             break;
@@ -31,7 +54,7 @@ pub fn parse_metalink(xml: &str) -> Vec<MetalinkEntry> {
         rest = &body_start[close_idx + "</file>".len()..];
 
         let file_name = extract_attr(open_tag, "name")
-            .map(|s| crate::manifest::sanitize_filename(&s))
+            .map(|s| crate::manifest::sanitize_filename(&unescape_xml(&s)))
             .unwrap_or_else(|| "download.bin".to_string());
 
         let size = extract_tag_text(body, "size")
@@ -71,9 +94,8 @@ fn extract_attr(tag: &str, attr: &str) -> Option<String> {
 }
 
 fn extract_tag_text(body: &str, tag: &str) -> Option<String> {
-    let open = format!("<{}", tag);
     let close = format!("</{}>", tag);
-    let start = body.find(&open)?;
+    let start = find_open_tag(body, tag)?;
     let after = &body[start..];
     let gt = after.find('>')?;
     let content = &after[gt + 1..];
@@ -83,7 +105,7 @@ fn extract_tag_text(body: &str, tag: &str) -> Option<String> {
 
 fn extract_sha256(body: &str) -> Option<String> {
     let mut rest = body;
-    while let Some(pos) = rest.find("<hash") {
+    while let Some(pos) = find_open_tag(rest, "hash") {
         let after = &rest[pos..];
         let Some(gt) = after.find('>') else { break };
         let open_tag = &after[..gt + 1];
@@ -96,8 +118,7 @@ fn extract_sha256(body: &str) -> Option<String> {
             .unwrap_or_default()
             .to_ascii_lowercase();
         if (ty == "sha-256" || ty == "sha256")
-            && digest.len() == 64
-            && digest.chars().all(|c| c.is_ascii_hexdigit())
+            && crate::manifest::is_valid_sha256(&digest)
         {
             return Some(digest);
         }
@@ -109,18 +130,18 @@ fn extract_sha256(body: &str) -> Option<String> {
 fn extract_urls(body: &str) -> Vec<String> {
     let mut urls = Vec::new();
     let mut rest = body;
-    while let Some(pos) = rest.find("<url") {
+    while let Some(pos) = find_open_tag(rest, "url") {
         let after = &rest[pos..];
         let Some(gt) = after.find('>') else { break };
         let content = &after[gt + 1..];
         let Some(end) = content.find("</url>") else {
             break;
         };
-        let candidate = content[..end].trim();
+        let candidate = unescape_xml(content[..end].trim());
         if (candidate.starts_with("http://") || candidate.starts_with("https://"))
-            && !urls.iter().any(|u| u == candidate)
+            && !urls.iter().any(|u| u == &candidate)
         {
-            urls.push(candidate.to_string());
+            urls.push(candidate);
         }
         rest = &content[end + "</url>".len()..];
     }

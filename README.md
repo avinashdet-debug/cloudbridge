@@ -42,6 +42,10 @@ Multi-segment acceleration · Adaptive auto-tuning · Browser extensions · LAN/
 - **Bandwidth Limiter & Off-Peak Scheduler** — live token-bucket speed cap (Mbps) and local-time schedule window (supports overnight windows like `01:00–06:00`).
 - **SHA-256 Verification** — automatic digest computation (≤ 128 MB) and optional expected-hash check with click-to-copy badge.
 - **Persistent Queue & Reconnect Auto-Resume** — saves queue state atomically to `%LOCALAPPDATA%\CloudBridge\jobs.json` and auto-resumes failed network jobs when Wi-Fi returns.
+- **Auto-Extract Archives & Completion Actions** *(optional)* — automatically extracts `.zip`/`.tar*` archives (skipped on SHA-256 mismatch) and supports optional Sleep/Shutdown when all queued transfers finish.
+- **Phone Remote Control** *(optional)* — PIN-protected local Wi-Fi web UI (`:8788/remote`) to monitor speed, pause/resume, and queue links from your phone.
+- **Smart Link Grabber & Metalink Support** — extract deduplicated `http(s)` links from pasted text or import `.meta4`/`.metalink` XML with ranked mirrors and SHA-256 digests.
+- **Non-DRM HLS (`.m3u8`) Downloader** — native Rust engine selects the highest-bandwidth variant from unencrypted HLS playlists (MPEG-TS & fMP4 `#EXT-X-MAP`), downloads segments in parallel (up to 16 threads), and merges atomically.
 - **Completion Chime** — optional subtle audio alert and toast notification when a transfer finishes.
 
 ### All-Browser Extension Support
@@ -50,10 +54,10 @@ Multi-segment acceleration · Adaptive auto-tuning · Browser extensions · LAN/
 - **Download File Info Popup** — intercepts downloads and opens a compact native confirmation dialog (**Start Download**, **Download Later**, **Cancel**) instead of redirecting to a browser tab.
 - **Session-Aware Headers** — securely forwards `Referer`, `User-Agent`, and `Cookie` to `127.0.0.1:8787` (kept strictly in RAM, never written to disk).
 - **Header Sniffer & Badge** — detects direct media and large attachments on the current page.
-- **Floating Video Button** — clean Shadow DOM download pill over direct `http(s)` `<video>` tags.
+- **Floating Video Button** — clean Shadow DOM download pill over direct `http(s)` `<video>` tags and standard unencrypted HLS (`.m3u8`) streams.
 - **Site Exclusions & Min-Size Filter** — skip specific domains or files below a chosen MB threshold right from the extension popup.
 
-*(Note: In-memory `blob:` URLs, segmented `.m3u8`/`.mpd` streams, and DRM-protected media are intentionally not captured.)*
+*(Note: YouTube, `.mpd` DASH, and encrypted/DRM-protected media are intentionally excluded.)*
 
 ### Cloud Worker, Dedup Cache & Zero-Internet Transfer
 - **Free Cloud Worker (`.github/workflows/cloud-fetch.yml`)** — offload slow/expiring downloads or large archives to a GitHub Actions runner; optionally keep only a subpath inside `.zip`/`.tar*`, compress with `zstd`, split into SHA-256-verified chunks, and publish a `manifest.json` release.

@@ -87,16 +87,24 @@ function savePin() {
 async function addDl() {
   const url = document.getElementById("addUrl").value.trim();
   if (!url) return;
-  const r = await fetch("/api/fetch", { method: "POST", headers: hdrs(), body: JSON.stringify({ url }) });
-  const d = await r.json();
-  document.getElementById("addUrl").value = "";
-  document.getElementById("msg").textContent = d.ok ? (d.duplicate ? d.message : "Added to PC!") : (d.error || "Error");
-  refresh();
+  try {
+    const r = await fetch("/api/fetch", { method: "POST", headers: hdrs(), body: JSON.stringify({ url }) });
+    const d = await r.json();
+    document.getElementById("addUrl").value = "";
+    document.getElementById("msg").textContent = d.ok ? (d.duplicate ? d.message : "Added to PC!") : (d.error || "Error");
+    refresh();
+  } catch {
+    document.getElementById("msg").textContent = "Connection lost to PC.";
+  }
 }
 
 async function postAct(path) {
-  await fetch(path, { method: "POST", headers: hdrs() });
-  refresh();
+  try {
+    await fetch(path, { method: "POST", headers: hdrs() });
+    refresh();
+  } catch {
+    document.getElementById("msg").textContent = "Action failed — check Wi-Fi connection.";
+  }
 }
 
 async function refresh() {
@@ -123,9 +131,9 @@ async function refresh() {
         <div class="meta">${esc(j.status)} · ${(j.progress_pct || 0).toFixed(1)}%${j.status === 'running' ? ` · ${(j.speed_mbps || 0).toFixed(1)} Mbps` : ''}</div>
         <div class="bar"><div style="width:${Math.min(100, j.progress_pct || 0).toFixed(1)}%"></div></div>
         ${j.status === 'running'
-          ? `<button class="sec mini" onclick="postAct('/api/jobs/${j.id}/pause')">Pause</button>`
+          ? `<button class="sec mini" onclick="postAct('/api/jobs/${encodeURIComponent(j.id)}/pause')">Pause</button>`
           : (j.status === 'paused' || j.status === 'failed' || j.status === 'queued')
-            ? `<button class="sec mini" onclick="postAct('/api/jobs/${j.id}/resume')">Resume</button>`
+            ? `<button class="sec mini" onclick="postAct('/api/jobs/${encodeURIComponent(j.id)}/resume')">Resume</button>`
             : ''}
       </div>
     `).join("");

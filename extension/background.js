@@ -257,6 +257,10 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId !== "cloudbridge-download") return;
   const url = info.linkUrl || info.srcUrl;
   if (!isCapturableUrl(url)) return;
+  if (isHlsUrl(url) && isBlockedHost(url)) {
+    notify("Excluded Domain", "This site is excluded from CloudBridge HLS downloads.");
+    return;
+  }
   try {
     await sendToCloudBridge(url, null, info.pageUrl || tab?.url || null);
     notify("Sent to CloudBridge", "Accelerating with adaptive auto-tuning.");

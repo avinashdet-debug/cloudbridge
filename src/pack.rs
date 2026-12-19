@@ -1,6 +1,7 @@
 use crate::cache::ChunkCache;
 use crate::manifest::{
-    sanitize_filename, sha256_bytes, sha256_file, ChunkEntry, ChunkManifest, MANIFEST_VERSION,
+    is_safe_rel_filename, is_valid_sha256, sanitize_filename, sha256_bytes, sha256_file,
+    ChunkEntry, ChunkManifest, MANIFEST_VERSION,
 };
 use anyhow::{Context, Result};
 use chrono::Utc;
@@ -162,14 +163,21 @@ pub fn unpack_manifest(
 
     match manifest.compression.as_str() {
         "zstd" => {
-            let src = std::fs::File::open(&tmp_packed)?;
-            let mut decoder = zstd::stream::Decoder::new(src)
-                .context("failed initializing zstd decoder")?;
-            let mut dst = std::fs::File::create(&tmp_out)?;
-            std::io::copy(&mut decoder, &mut dst)
-                .context("failed decompressing zstd payload")?;
-            dst.flush()?;
+            let res: Result<()> = (|| {
+                let src = std::fs::File::open(&tmp_packed)?;
+                let mut decoder = zstd::stream::Decoder::new(src)
+                    .context("failed initializing zstd decoder")?;
+                let mut dst = std::fs::File::create(&tmp_out)?;
+                std::io::copy(&mut decoder, &mut dst)
+                    .context("failed decompressing zstd payload")?;
+                dst.flush()?;
+                Ok(())
+            })();
             let _ = std::fs::remove_file(&tmp_packed);
+            if let Err(e) = res {
+                let _ = std::fs::remove_file(&tmp_out);
+                return Err(e);
+            }
         }
         "none" | "" => {
             if tmp_out.exists() {
@@ -222,6 +230,12 @@ fn read_chunk_from_folder(
             entry.sha256
         )
     })?;
+    if !is_safe_rel_filename(&entry.file_name) {
+        anyhow::bail!("unsafe chunk filename in manifest: {}", entry.file_name);
+    }
+    if !is_valid_sha256(&entry.sha256) {
+        anyhow::bail!("invalid sha256 hash in manifest: {}", entry.sha256);
+    }
     let by_name = dir.join(&entry.file_name);
     let by_hash = dir.join(format!("{}.chunk", entry.sha256));
     let src_path = if by_name.is_file() {

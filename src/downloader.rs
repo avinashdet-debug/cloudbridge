@@ -1,5 +1,8 @@
 use crate::cache::ChunkCache;
-use crate::manifest::{format_bytes, sanitize_filename, sha256_bytes, sha256_file, ChunkManifest};
+use crate::manifest::{
+    format_bytes, is_safe_rel_filename, is_valid_sha256, percent_decode, sanitize_filename,
+    sha256_bytes, sha256_file, ChunkManifest,
+};
 use crate::pack::unpack_manifest;
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
@@ -416,7 +419,11 @@ pub fn classify_category(file_name: &str, content_type: Option<&str>) -> String 
 
 pub fn build_http_client() -> Result<Client> {
     let client = Client::builder()
-        .user_agent("CloudBridge/0.4 (+https://github.com/cloudbridge)")
+        .user_agent(concat!(
+            "CloudBridge/",
+            env!("CARGO_PKG_VERSION"),
+            " (+https://github.com/avinashdet-debug/cloudbridge)"
+        ))
         .connect_timeout(Duration::from_secs(12))
         .tcp_nodelay(true)
         .tcp_keepalive(Duration::from_secs(20))
@@ -548,27 +555,32 @@ async fn probe_url(client: &Client, url: &str, headers: &RequestHeaders) -> Resu
 }
 
 fn parse_content_disposition_filename(header: &str) -> Option<String> {
+    let mut fallback: Option<String> = None;
     for part in header.split(';') {
         let p = part.trim();
-        if let Some(val) = p.strip_prefix("filename*=") {
+        let lower = p.to_ascii_lowercase();
+        if lower.starts_with("filename*=") {
+            let val = &p["filename*=".len()..];
             if let Some(encoded) = val.split("''").nth(1) {
-                return Some(sanitize_filename(encoded.trim_matches('"')));
+                return Some(sanitize_filename(&percent_decode(encoded.trim_matches('"'))));
             }
         }
-        if let Some(val) = p.strip_prefix("filename=") {
-            return Some(sanitize_filename(val.trim_matches('"')));
+        if lower.starts_with("filename=") && fallback.is_none() {
+            let val = &p["filename=".len()..];
+            fallback = Some(sanitize_filename(&percent_decode(val.trim_matches('"'))));
         }
     }
-    None
+    fallback
 }
 
 fn extract_name_from_url(url: &str) -> Option<String> {
-    let without_query = url.split('?').next().unwrap_or(url);
+    let without_query = url.split(['?', '#']).next().unwrap_or(url);
     let last = without_query.rsplit('/').next()?;
-    if last.is_empty() || !last.contains('.') {
+    let decoded = percent_decode(last);
+    if decoded.is_empty() || !decoded.contains('.') {
         return None;
     }
-    Some(sanitize_filename(last))
+    Some(sanitize_filename(&decoded))
 }
 
 #[cfg(target_os = "windows")]
@@ -1047,7 +1059,9 @@ pub async fn download_direct(
                         match req.send().await {
                             Ok(resp)
                                 if resp.status() == reqwest::StatusCode::PARTIAL_CONTENT
-                                    || resp.status().is_success() =>
+                                    || (resp.status().is_success()
+                                        && start_cur == 0
+                                        && end_now.saturating_add(1) >= total_size) =>
                             {
                                 let mut stream = resp.bytes_stream();
                                 let mut win_start = Instant::now();
@@ -1119,7 +1133,10 @@ pub async fn download_direct(
                                     break;
                                 }
 
-                                if let Some(err) = stream_err {
+                                let err = stream_err.unwrap_or_else(|| {
+                                    anyhow::anyhow!("unexpected EOF before slice completed")
+                                });
+                                {
                                     mirror_errors[mirror_idx].fetch_add(1, Ordering::Relaxed);
                                     attempt += 1;
                                     slice.retries.store(attempt as usize, Ordering::Relaxed);
@@ -1360,7 +1377,7 @@ pub async fn download_direct(
                     .truncate(!append)
                     .open(&part_path)?;
                 let mut stream = resp.bytes_stream();
-                let mut stream_err = None;
+                let mut stream_err: Option<anyhow::Error> = None;
                 while let Some(item) = stream.next().await {
                     if let Some(ref p) = progress {
                         if p.is_cancelled() {
@@ -1400,12 +1417,19 @@ pub async fn download_direct(
                             }
                         }
                         Err(e) => {
-                            stream_err = Some(e);
+                            stream_err = Some(e.into());
                             break;
                         }
                     }
                 }
                 file.flush()?;
+                if stream_err.is_none() && total_guess > 0 && existing_len < total_guess {
+                    stream_err = Some(anyhow::anyhow!(
+                        "unexpected EOF ({}/{})",
+                        existing_len,
+                        total_guess
+                    ));
+                }
                 if let Some(e) = stream_err {
                     attempt += 1;
                     if let Some(ref p) = progress {
@@ -1446,6 +1470,10 @@ pub async fn download_direct(
                 )
                 .await
                 {
+                    if progress.as_ref().map(|p| p.is_cancelled()).unwrap_or(false) {
+                        let _ = std::fs::remove_file(&part_path);
+                        anyhow::bail!("{}", CANCELLED_SENTINEL);
+                    }
                     anyhow::bail!("{}", PAUSED_SENTINEL);
                 }
             }
@@ -1458,6 +1486,10 @@ pub async fn download_direct(
                     (opts.retry_backoff_secs.max(1) * attempt.min(6) as u64).min(15),
                 );
                 if !interruptible_sleep(wait, progress.as_ref()).await {
+                    if progress.as_ref().map(|p| p.is_cancelled()).unwrap_or(false) {
+                        let _ = std::fs::remove_file(&part_path);
+                        anyhow::bail!("{}", CANCELLED_SENTINEL);
+                    }
                     anyhow::bail!("{}", PAUSED_SENTINEL);
                 }
             }
@@ -1601,16 +1633,18 @@ pub async fn pull_manifest(
         }
 
         if let Some(ref dir) = local_manifest_dir {
-            let candidate = dir.join(&entry.file_name);
-            if candidate.is_file() {
-                cache.copy_in_verified(&candidate, &entry.sha256)?;
-                from_cache.fetch_add(1, Ordering::Relaxed);
-                if let Some(ref p) = progress {
-                    p.done_bytes.fetch_add(entry.size, Ordering::Relaxed);
-                    p.chunks_done.fetch_add(1, Ordering::Relaxed);
-                    p.set_segment_status(entry.index, "done", Some(entry.size), Some(0));
+            if is_safe_rel_filename(&entry.file_name) && is_valid_sha256(&entry.sha256) {
+                let candidate = dir.join(&entry.file_name);
+                if candidate.is_file() {
+                    cache.copy_in_verified(&candidate, &entry.sha256)?;
+                    from_cache.fetch_add(1, Ordering::Relaxed);
+                    if let Some(ref p) = progress {
+                        p.done_bytes.fetch_add(entry.size, Ordering::Relaxed);
+                        p.chunks_done.fetch_add(1, Ordering::Relaxed);
+                        p.set_segment_status(entry.index, "done", Some(entry.size), Some(0));
+                    }
+                    continue;
                 }
-                continue;
             }
         }
 
@@ -1751,6 +1785,9 @@ pub async fn pull_manifest(
                 }
                 let wait = Duration::from_secs((backoff_secs * attempt.min(6) as u64).min(15));
                 if !interruptible_sleep(wait, progress.as_ref()).await {
+                    if progress.as_ref().map(|p| p.is_cancelled()).unwrap_or(false) {
+                        anyhow::bail!("{}", CANCELLED_SENTINEL);
+                    }
                     anyhow::bail!("{}", PAUSED_SENTINEL);
                 }
             }

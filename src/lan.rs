@@ -67,12 +67,7 @@ async fn get_manifest(
     Path(name): Path<String>,
 ) -> Response {
     // Reject path traversal attempts and non-JSON files.
-    if name.is_empty()
-        || !name.ends_with(".json")
-        || name.contains("..")
-        || name.contains('/')
-        || name.contains('\\')
-    {
+    if !crate::manifest::is_safe_rel_filename(&name) || !name.ends_with(".json") {
         return (StatusCode::BAD_REQUEST, "invalid manifest name").into_response();
     }
     let path = state.cache.manifests_root().join(&name);

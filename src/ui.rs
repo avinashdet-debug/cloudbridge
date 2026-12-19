@@ -8,7 +8,7 @@ use crate::downloader::{
     DownloadOptions, ProgressHandle, RequestHeaders, SegmentSnapshot, SpeedLimiter,
     CANCELLED_SENTINEL, PAUSED_SENTINEL,
 };
-use crate::manifest::{sha256_file, write_atomic};
+use crate::manifest::{percent_decode, sanitize_filename, sha256_file, write_atomic};
 use anyhow::Result;
 use axum::{
     extract::{Path, Query, Request, State},
@@ -54,6 +54,7 @@ struct PendingDownload {
     auto_tune: bool,
     headers: RequestHeaders,
     source: String,
+    created_at: std::time::Instant,
 }
 
 #[derive(Debug, Deserialize)]
@@ -417,9 +418,12 @@ fn spawn_scheduler_and_resume_watcher(state: UiState) {
                                 || (j.status == "scheduled" && in_window)
                                 || (cfg.auto_resume_online
                                     && j.status == "failed"
-                                    && (j.message.contains("connection")
-                                        || j.message.contains("timed out")
-                                        || j.message.contains("dns"))))
+                                    && {
+                                        let m = j.message.to_ascii_lowercase();
+                                        m.contains("connection")
+                                            || m.contains("timed out")
+                                            || m.contains("dns")
+                                    }))
                     })
                     .map(|j| (j.id.clone(), j.status.clone()))
                     .collect();
@@ -568,12 +572,13 @@ fn apply_cors(headers: &mut axum::http::HeaderMap, origin: &str) {
 }
 
 fn detect_extension_dir() -> String {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let candidate = cwd.join("extension");
-    if candidate.exists() {
-        return candidate.display().to_string();
-    }
     if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            let sibling = exe_dir.join("extension");
+            if sibling.exists() {
+                return sibling.display().to_string();
+            }
+        }
         if let Some(root) = exe
             .parent()
             .and_then(|p| p.parent())
@@ -585,14 +590,16 @@ fn detect_extension_dir() -> String {
             }
         }
     }
-    candidate.display().to_string()
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    cwd.join("extension").display().to_string()
 }
 
 fn guess_name_from_url(url: &str) -> String {
-    let no_q = url.split('?').next().unwrap_or(url);
+    let no_q = url.split(['?', '#']).next().unwrap_or(url);
     let last = no_q.rsplit('/').next().unwrap_or("");
-    if !last.is_empty() && last.contains('.') {
-        last.to_string()
+    let decoded = percent_decode(last);
+    if !decoded.is_empty() && decoded.contains('.') {
+        sanitize_filename(&decoded)
     } else {
         "download.bin".to_string()
     }
@@ -1228,6 +1235,12 @@ async fn handle_add_direct(
             Json(serde_json::json!({ "ok": false, "error": "URL is required" })),
         );
     }
+    if !trimmed_url.starts_with("http://") && !trimmed_url.starts_with("https://") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "Enter a valid http/https URL" })),
+        );
+    }
     if crate::hls::is_hls_url(&trimmed_url) && crate::hls::is_restricted_host(&trimmed_url) {
         return (
             StatusCode::FORBIDDEN,
@@ -1443,7 +1456,13 @@ async fn api_extension_add(
                 Json(serde_json::json!({ "ok": false, "error": "URL is required" })),
             );
         }
-        if crate::hls::is_hls_url(&trimmed_url) && crate::hls::is_restricted_host(&trimmed_url) {
+        if !trimmed_url.starts_with("http://") && !trimmed_url.starts_with("https://") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "Enter a valid http/https URL" })),
+        );
+    }
+    if crate::hls::is_hls_url(&trimmed_url) && crate::hls::is_restricted_host(&trimmed_url) {
             return (
                 StatusCode::FORBIDDEN,
                 Json(serde_json::json!({
@@ -1465,10 +1484,12 @@ async fn api_extension_add(
             .map(str::to_string)
             .unwrap_or_else(|| guess_name_from_url(&trimmed_url));
 
-        // Reuse existing pending dialog if already open for the exact same file (prevents popup spam!).
+        // Prune stale pending entries (> 15 min) and reuse active match.
+        // Suppress rapid duplicate popups within 5s, but reopen if user closed the dialog with X and re-clicked.
         let base_url = url_without_query(&trimmed_url).to_ascii_lowercase();
-        let existing_pid = {
-            let map = state.pending.read().await;
+        let existing_match = {
+            let mut map = state.pending.write().await;
+            map.retain(|_, p| p.created_at.elapsed() < std::time::Duration::from_secs(900));
             map.values()
                 .find(|p| {
                     p.url == trimmed_url
@@ -1476,9 +1497,13 @@ async fn api_extension_add(
                             && (p.file_name.eq_ignore_ascii_case(&file_name)
                                 || url_without_query(&p.url).eq_ignore_ascii_case(&base_url)))
                 })
-                .map(|p| p.id.clone())
+                .map(|p| (p.id.clone(), p.created_at.elapsed()))
         };
-        if let Some(pid) = existing_pid {
+        if let Some((pid, age)) = existing_match {
+            if age >= std::time::Duration::from_secs(5) {
+                let confirm_url = format!("http://127.0.0.1:{}/confirm?id={}", state.port, pid);
+                open_sized_app_window(&confirm_url, 560, 420, "confirm_window");
+            }
             return (
                 StatusCode::OK,
                 Json(serde_json::json!({
@@ -1501,6 +1526,7 @@ async fn api_extension_add(
             auto_tune: req.auto_tune.unwrap_or(cfg.auto_concurrency),
             headers: req.headers.unwrap_or_default(),
             source: req.source.unwrap_or_else(|| "chrome".to_string()),
+            created_at: std::time::Instant::now(),
         };
         state.pending.write().await.insert(pid.clone(), entry);
 
@@ -2010,10 +2036,13 @@ fn try_auto_extract(file_path: &str) -> bool {
         return false;
     }
     let p = PathBuf::from(file_path);
-    let stem = p
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("extracted");
+    let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("extracted");
+    let fname_lower = fname.to_ascii_lowercase();
+    let stem = if fname_lower.ends_with(".tar.gz") || fname_lower.ends_with(".tar.xz") {
+        &fname[..fname.len() - 7]
+    } else {
+        p.file_stem().and_then(|s| s.to_str()).unwrap_or("extracted")
+    };
     let dest = p
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."))
@@ -2195,6 +2224,15 @@ async fn api_job_update_url(
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "ok": false, "error": "Enter a valid http/https URL" })),
+        );
+    }
+    if crate::hls::is_hls_url(&new_url) && crate::hls::is_restricted_host(&new_url) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "This domain is excluded from CloudBridge HLS downloads."
+            })),
         );
     }
     let maybe_job = {
@@ -2507,6 +2545,10 @@ async fn api_job_open_folder(
             let _ = std::process::Command::new("explorer")
                 .arg(format!("/select,{}", p.display()))
                 .spawn();
+        } else if let Some(parent) = p.parent().filter(|d| d.is_dir()) {
+            let _ = std::process::Command::new("explorer")
+                .arg(parent.display().to_string())
+                .spawn();
         } else {
             let _ = std::process::Command::new("explorer")
                 .arg(dl_dir.display().to_string())
@@ -2531,9 +2573,16 @@ async fn api_cloud_submit(
     State(state): State<UiState>,
     Json(req): Json<CloudSubmitReq>,
 ) -> impl IntoResponse {
+    let src_url = req.source_url.trim().to_string();
+    if !src_url.starts_with("http://") && !src_url.starts_with("https://") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "Enter a valid http/https URL" })),
+        );
+    }
     let cfg = state.cfg.read().await.clone();
     let job = CloudJobRequest {
-        source_url: req.source_url,
+        source_url: src_url,
         output_name: req.output_name.filter(|s| !s.trim().is_empty()),
         chunk_size_mb: req.chunk_size_mb.unwrap_or(16),
         zstd_level: req.zstd_level.unwrap_or(6),

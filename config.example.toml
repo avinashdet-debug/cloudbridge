@@ -8,7 +8,7 @@ download_dir = "downloads"
 cache_dir = "cache"
 
 # Number of parallel chunk/range connections
-concurrency = 6
+concurrency = 16
 
 # Max retries per chunk when temporary Wi-Fi drops
 max_retries = 20

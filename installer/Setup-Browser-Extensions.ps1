@@ -1,4 +1,4 @@
-﻿# Detects installed browsers on Windows, copies the right CloudBridge extension path
+# Detects installed browsers on Windows, copies the right CloudBridge extension path
 # to clipboard, and optionally opens each browser's extensions page for 1-step enabling.
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing

@@ -58,7 +58,8 @@ jobs:
 
           RAW_NAME="$OUTPUT_NAME"
           if [ -z "$RAW_NAME" ]; then
-            RAW_NAME="$(basename "${SOURCE_URL%%\?*}")"
+            NO_FRAG="${SOURCE_URL%%#*}"
+            RAW_NAME="$(basename "${NO_FRAG%%\?*}")"
           fi
           if [ -z "$RAW_NAME" ] || [ "$RAW_NAME" = "/" ]; then
             RAW_NAME="download.bin"

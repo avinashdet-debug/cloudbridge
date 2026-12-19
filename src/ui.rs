@@ -2541,17 +2541,44 @@ async fn api_job_open_folder(
     let p = PathBuf::from(&target);
     #[cfg(target_os = "windows")]
     {
-        if p.is_file() {
-            let _ = std::process::Command::new("explorer")
-                .arg(format!("/select,{}", p.display()))
-                .spawn();
-        } else if let Some(parent) = p.parent().filter(|d| d.is_dir()) {
-            let _ = std::process::Command::new("explorer")
-                .arg(parent.display().to_string())
+        use std::os::windows::process::CommandExt;
+        let part = PathBuf::from(format!("{}.part", target));
+        let select_target = if p.is_file() {
+            Some(&p)
+        } else if part.is_file() {
+            Some(&part)
+        } else {
+            None
+        };
+        if let Some(file) = select_target {
+            // Pass unquoted `/select,` with ONLY the path quoted so Explorer handles spaces
+            // instead of falling back to the Documents folder.
+            let norm = file
+                .display()
+                .to_string()
+                .replace('/', "\\")
+                .trim_end_matches('\\')
+                .to_string();
+            let _ = std::process::Command::new("explorer.exe")
+                .raw_arg(format!("/select,\"{}\"", norm))
                 .spawn();
         } else {
-            let _ = std::process::Command::new("explorer")
-                .arg(dl_dir.display().to_string())
+            let folder = if p.is_dir() {
+                p.clone()
+            } else if let Some(parent) = p.parent().filter(|d| d.is_dir()) {
+                parent.to_path_buf()
+            } else {
+                let _ = std::fs::create_dir_all(&dl_dir);
+                dl_dir.clone()
+            };
+            let norm = folder
+                .display()
+                .to_string()
+                .replace('/', "\\")
+                .trim_end_matches('\\')
+                .to_string();
+            let _ = std::process::Command::new("explorer.exe")
+                .raw_arg(format!("\"{}\"", norm))
                 .spawn();
         }
     }
@@ -2565,7 +2592,23 @@ async fn api_job_open_folder(
 async fn api_open_downloads(State(state): State<UiState>) -> impl IntoResponse {
     let dl_dir = state.cfg.read().await.download_dir.clone();
     let _ = std::fs::create_dir_all(&dl_dir);
-    let _ = open::that(&dl_dir);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let norm = dl_dir
+            .display()
+            .to_string()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_string();
+        let _ = std::process::Command::new("explorer.exe")
+            .raw_arg(format!("\"{}\"", norm))
+            .spawn();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = open::that(&dl_dir);
+    }
     (StatusCode::OK, Json(serde_json::json!({ "ok": true })))
 }
 

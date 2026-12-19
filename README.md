@@ -23,7 +23,9 @@ Open-source **Windows-first Rust downloader** designed for **temporary Wi-Fi or 
 
 ---
 
-## Build on Windows
+## Build on Windows (or Download Pre-Built Release)
+
+Download the latest **`cloudbridge-v*-windows-x64.zip`** directly from **[GitHub Releases](https://github.com/avinashdet-debug/cloudbridge/releases)** (includes `cloudbridge.exe`, silent launcher, and the Chrome/Edge extension) — or build from source:
 
 Requires Rust (`cargo` / `rustc`).
 
@@ -40,7 +42,7 @@ target\release\cloudbridge.exe
 
 ## Quick Start (Simple IDM Style — No CLI Needed)
 
-1. Double-click **`Start-CloudBridge.bat`** (or run `target\release\cloudbridge.exe`).
+1. Double-click **`Start-CloudBridge-Hidden.vbs`** for silent launch (or **`Start-CloudBridge.bat`** to see logs, or run `target\release\cloudbridge.exe`).
 2. The **CloudBridge IDM Dashboard** opens automatically at `http://127.0.0.1:8787`.
 3. Paste any URL into the top bar and press **Enter** — click any row to watch the live multi-segment thread map & speed graph.
 
@@ -77,8 +79,8 @@ cloudbridge fetch https://example.com/large-file.iso --concurrency 8
 If Wi-Fi drops, re-run the exact same command and it resumes unfinished segments automatically.
 
 ### 5. Use the free GitHub Actions cloud worker
-1. Fork/push this repo to your GitHub account (keeping `.github/workflows/cloud-fetch.yml`).
-2. Set `github.repo = "your-username/cloudbridge"` in `config.toml`.
+1. Fork or clone **[avinashdet-debug/cloudbridge](https://github.com/avinashdet-debug/cloudbridge)** (keeping `.github/workflows/cloud-fetch.yml`).
+2. Set `github.repo = "avinashdet-debug/cloudbridge"` (or your fork) in `config.toml` or inside **Settings**.
 3. Set your token in PowerShell: `$env:GITHUB_TOKEN = "ghp_..."` (needs `actions:write` / `repo` scope).
 4. Submit a job (your PC can disconnect right after):
    ```powershell

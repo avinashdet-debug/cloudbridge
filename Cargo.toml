@@ -1,8 +1,9 @@
 [package]
 name = "cloudbridge"
-version = "0.1.0"
+version = "0.4.1"
 edition = "2021"
-description = "Open-source Windows-first Rust downloader bridging temporary Wi-Fi/LAN connections with fast free cloud workers, zstd chunking, deduplication, and resilient resume."
+description = "Open-source Windows-first Rust IDM-style download manager with adaptive auto-concurrency, multi-mirror racing, Chrome extension, LAN sharing, and free cloud workers."
+repository = "https://github.com/avinashdet-debug/cloudbridge"
 license = "MIT"
 readme = "README.md"
 

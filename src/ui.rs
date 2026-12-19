@@ -504,9 +504,18 @@ pub fn open_sized_app_window(url: &str, width: u32, height: u32, profile_name: &
             let mut cmd = std::process::Command::new(browser);
             cmd.arg(format!("--app={}", url))
                 .arg(format!("--window-size={},{}", width, height))
-                .arg("--disable-extensions");
+                .arg("--disable-extensions")
+                .arg("--no-first-run")
+                .arg("--no-default-browser-check")
+                .arg("--disable-background-mode")
+                .arg("--disable-session-crashed-bubble")
+                .arg("--disable-features=msEdgeStartupBoost,Translate");
             if let Some(local) = dirs::data_local_dir() {
                 let app_profile = local.join("CloudBridge").join(profile_name);
+                // Prevent Edge/Chrome from ever restoring stale expired confirm dialogs.
+                if profile_name == "confirm_window" {
+                    let _ = std::fs::remove_dir_all(app_profile.join("Default").join("Sessions"));
+                }
                 let _ = std::fs::create_dir_all(&app_profile);
                 cmd.arg(format!("--user-data-dir={}", app_profile.display()));
             }
@@ -1417,7 +1426,32 @@ async fn api_extension_add(
             .map(str::to_string)
             .unwrap_or_else(|| guess_name_from_url(&trimmed_url));
 
-        // Reuse existing pending dialog if already open for the exact same file.
+        // Reuse existing pending dialog if already open for the exact same file (prevents popup spam!).
+        let base_url = url_without_query(&trimmed_url).to_ascii_lowercase();
+        let existing_pid = {
+            let map = state.pending.read().await;
+            map.values()
+                .find(|p| {
+                    p.url == trimmed_url
+                        || (!file_name.eq_ignore_ascii_case("download.bin")
+                            && (p.file_name.eq_ignore_ascii_case(&file_name)
+                                || url_without_query(&p.url).eq_ignore_ascii_case(&base_url)))
+                })
+                .map(|p| p.id.clone())
+        };
+        if let Some(pid) = existing_pid {
+            return (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "ok": true,
+                    "pending": true,
+                    "duplicate": true,
+                    "pending_id": pid,
+                    "captured_by": "CloudBridge",
+                })),
+            );
+        }
+
         let pid = Uuid::new_v4().to_string();
         let entry = PendingDownload {
             id: pid.clone(),

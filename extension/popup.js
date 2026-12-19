@@ -25,8 +25,13 @@ videoOverlayToggle.addEventListener("change", () => {
   msg.textContent = videoOverlayToggle.checked ? "Floating video button ON" : "Floating video button OFF";
 });
 
-document.getElementById("openDash").addEventListener("click", () => {
-  chrome.tabs.create({ url: API_BASE });
+document.getElementById("openDash").addEventListener("click", async () => {
+  try {
+    await fetch(`${API_BASE}/api/open-app`, { method: "POST" });
+    window.close();
+  } catch {
+    msg.textContent = "Start CloudBridge from Start Menu first!";
+  }
 });
 
 dlBtn.addEventListener("click", async () => {

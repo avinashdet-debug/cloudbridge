@@ -39,6 +39,30 @@ struct UiState {
     handles: Arc<RwLock<HashMap<String, ProgressHandle>>>,
     /// Session headers kept strictly in memory (never written to jobs.json on disk).
     session_headers: Arc<RwLock<HashMap<String, RequestHeaders>>>,
+    /// Temporary IDM-style confirmation dialogs waiting for user "Start Download".
+    pending: Arc<RwLock<HashMap<String, PendingDownload>>>,
+    port: u16,
+}
+
+#[derive(Debug, Clone)]
+struct PendingDownload {
+    id: String,
+    url: String,
+    file_name: String,
+    has_explicit_name: bool,
+    concurrency: usize,
+    auto_tune: bool,
+    headers: RequestHeaders,
+    source: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct PendingStartReq {
+    file_name: Option<String>,
+    concurrency: Option<usize>,
+    auto_tune: Option<bool>,
+    scheduled: Option<bool>,
+    open_app: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -101,6 +125,8 @@ struct DirectFetchReq {
     expected_sha256: Option<String>,
     headers: Option<RequestHeaders>,
     scheduled: Option<bool>,
+    #[serde(default)]
+    confirm: Option<bool>,
     source: Option<String>,
 }
 
@@ -173,6 +199,8 @@ pub async fn serve_ui(
         jobs: Arc::new(RwLock::new(initial_jobs)),
         handles: Arc::new(RwLock::new(HashMap::new())),
         session_headers: Arc::new(RwLock::new(HashMap::new())),
+        pending: Arc::new(RwLock::new(HashMap::new())),
+        port,
     };
 
     // Background scheduler + Wi-Fi reconnect auto-resume loop.
@@ -180,6 +208,7 @@ pub async fn serve_ui(
 
     let app = Router::new()
         .route("/", get(index_html))
+        .route("/confirm", get(confirm_html))
         .route("/api/health", get(api_health))
         .route("/api/status", get(api_status))
         .route("/api/settings", get(api_settings_get).post(api_settings_set))
@@ -187,6 +216,10 @@ pub async fn serve_ui(
         .route("/api/bench", post(api_bench))
         .route("/api/fetch", post(api_fetch))
         .route("/api/extension/add", post(api_extension_add))
+        .route("/api/pending/{id}", get(api_pending_get).delete(api_pending_delete))
+        .route("/api/pending/{id}/probe", post(api_pending_probe))
+        .route("/api/pending/{id}/start", post(api_pending_start))
+        .route("/api/open-app", post(api_open_app))
         .route("/api/pull", post(api_pull))
         .route("/api/cloud/submit", post(api_cloud_submit))
         .route("/api/cloud/jobs", get(api_cloud_jobs))
@@ -355,6 +388,10 @@ fn spawn_scheduler_and_resume_watcher(state: UiState) {
 /// (no tabs, no address bar) using Edge/Chrome `--app=` mode, falling back
 /// to the system default browser only if neither is installed.
 pub fn open_app_window(url: &str) {
+    open_sized_app_window(url, 1280, 820, "app_window");
+}
+
+pub fn open_sized_app_window(url: &str, width: u32, height: u32, profile_name: &str) {
     #[cfg(target_os = "windows")]
     {
         let candidates = [
@@ -366,11 +403,10 @@ pub fn open_app_window(url: &str) {
         if let Some(browser) = candidates.iter().find(|p| std::path::Path::new(p).is_file()) {
             let mut cmd = std::process::Command::new(browser);
             cmd.arg(format!("--app={}", url))
-                .arg("--window-size=1280,820")
+                .arg(format!("--window-size={},{}", width, height))
                 .arg("--disable-extensions");
-            // Keep app window isolated in its own profile so it never merges with browsing tabs.
             if let Some(local) = dirs::data_local_dir() {
-                let app_profile = local.join("CloudBridge").join("app_window");
+                let app_profile = local.join("CloudBridge").join(profile_name);
                 let _ = std::fs::create_dir_all(&app_profile);
                 cmd.arg(format!("--user-data-dir={}", app_profile.display()));
             }
@@ -455,6 +491,16 @@ fn guess_name_from_url(url: &str) -> String {
 
 async fn index_html() -> Html<&'static str> {
     Html(include_str!("dashboard.html"))
+}
+
+async fn confirm_html() -> Html<&'static str> {
+    Html(include_str!("confirm.html"))
+}
+
+async fn api_open_app(State(state): State<UiState>) -> Json<serde_json::Value> {
+    let url = format!("http://127.0.0.1:{}", state.port);
+    open_app_window(&url);
+    Json(serde_json::json!({ "ok": true }))
 }
 
 async fn api_health() -> Json<serde_json::Value> {
@@ -1099,6 +1145,56 @@ async fn api_extension_add(
     State(state): State<UiState>,
     Json(req): Json<DirectFetchReq>,
 ) -> impl IntoResponse {
+    // IDM-style confirmation popup (default for Chrome captures unless confirm: false).
+    if req.confirm.unwrap_or(false) {
+        let trimmed_url = req.url.trim().to_string();
+        if trimmed_url.is_empty() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "ok": false, "error": "URL is required" })),
+            );
+        }
+        let cfg = state.cfg.read().await.clone();
+        let has_explicit_name = req
+            .output_name
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        let file_name = req
+            .output_name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| guess_name_from_url(&trimmed_url));
+
+        // Reuse existing pending dialog if already open for the exact same file.
+        let pid = Uuid::new_v4().to_string();
+        let entry = PendingDownload {
+            id: pid.clone(),
+            url: trimmed_url,
+            file_name,
+            has_explicit_name,
+            concurrency: req.concurrency.unwrap_or(cfg.concurrency).clamp(1, 32),
+            auto_tune: req.auto_tune.unwrap_or(cfg.auto_concurrency),
+            headers: req.headers.unwrap_or_default(),
+            source: req.source.unwrap_or_else(|| "chrome".to_string()),
+        };
+        state.pending.write().await.insert(pid.clone(), entry);
+
+        let confirm_url = format!("http://127.0.0.1:{}/confirm?id={}", state.port, pid);
+        open_sized_app_window(&confirm_url, 560, 420, "confirm_window");
+
+        return (
+            StatusCode::ACCEPTED,
+            Json(serde_json::json!({
+                "ok": true,
+                "pending": true,
+                "pending_id": pid,
+                "captured_by": "CloudBridge",
+            })),
+        );
+    }
+
     let (status, mut json) = handle_add_direct(state, req, "chrome").await;
     if let Some(obj) = json.0.as_object_mut() {
         obj.insert(
@@ -1107,6 +1203,127 @@ async fn api_extension_add(
         );
     }
     (status, json)
+}
+
+async fn api_pending_get(
+    State(state): State<UiState>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    let maybe = state.pending.read().await.get(&id).cloned();
+    let Some(p) = maybe else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "ok": false, "error": "pending download not found" })),
+        );
+    };
+    let dl_dir = state.cfg.read().await.download_dir.display().to_string();
+    let base = url_without_query(&p.url).to_ascii_lowercase();
+    let generic = p.file_name.eq_ignore_ascii_case("download.bin");
+    let dup = {
+        let list = state.jobs.read().await;
+        list.iter()
+            .find(|j| {
+                if j.kind != "direct" {
+                    return false;
+                }
+                let exact = j.target.trim() == p.url.trim();
+                let same_file = !generic && j.file_name.eq_ignore_ascii_case(&p.file_name);
+                let same_base = !generic && url_without_query(&j.target).eq_ignore_ascii_case(&base);
+                match j.status.as_str() {
+                    "running" | "paused" | "scheduled" => exact || same_file || same_base,
+                    "completed" => exact && PathBuf::from(&j.save_path).is_file(),
+                    _ => false,
+                }
+            })
+            .map(|j| (j.status.clone(), j.file_name.clone()))
+    };
+    let (duplicate_status, duplicate_message) = match dup {
+        Some((st, name)) if st == "running" => (Some(st), Some(format!("Already downloading: {}", name))),
+        Some((st, name)) if st == "paused" => (Some(st), Some(format!("Already paused — clicking Start will resume: {}", name))),
+        Some((st, name)) if st == "completed" => (Some(st), Some(format!("Already downloaded: {}", name))),
+        Some((st, name)) => (Some(st), Some(format!("Already in queue: {}", name))),
+        None => (None, None),
+    };
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok": true,
+            "id": p.id,
+            "url": p.url,
+            "file_name": p.file_name,
+            "has_explicit_name": p.has_explicit_name,
+            "concurrency": p.concurrency,
+            "auto_tune": p.auto_tune,
+            "download_dir": dl_dir,
+            "duplicate_status": duplicate_status,
+            "duplicate_message": duplicate_message,
+        })),
+    )
+}
+
+async fn api_pending_probe(
+    State(state): State<UiState>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    let maybe = state.pending.read().await.get(&id).cloned();
+    let Some(p) = maybe else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "ok": false, "error": "not found" })),
+        );
+    };
+    match probe_remote(&state.client, &p.url, &p.headers).await {
+        Ok(info) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "ok": true, "info": info })),
+        ),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        ),
+    }
+}
+
+async fn api_pending_start(
+    State(state): State<UiState>,
+    Path(id): Path<String>,
+    Json(req): Json<PendingStartReq>,
+) -> impl IntoResponse {
+    let maybe = state.pending.write().await.remove(&id);
+    let Some(p) = maybe else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "ok": false, "error": "pending download not found" })),
+        );
+    };
+    let open_main = req.open_app.unwrap_or(true);
+    let fetch_req = DirectFetchReq {
+        url: p.url,
+        output_name: req.file_name.filter(|s| !s.trim().is_empty()).or(Some(p.file_name)),
+        concurrency: req.concurrency.or(Some(p.concurrency)),
+        auto_tune: req.auto_tune.or(Some(p.auto_tune)),
+        mirrors: Vec::new(),
+        expected_sha256: None,
+        headers: Some(p.headers),
+        scheduled: req.scheduled,
+        confirm: Some(false),
+        source: Some(p.source),
+    };
+    let port = state.port;
+    let res = handle_add_direct(state, fetch_req, "chrome").await;
+    if open_main && res.0.is_success() {
+        open_app_window(&format!("http://127.0.0.1:{}", port));
+    }
+    res
+}
+
+async fn api_pending_delete(
+    State(state): State<UiState>,
+    Path(id): Path<String>,
+) -> Json<serde_json::Value> {
+    state.pending.write().await.remove(&id);
+    Json(serde_json::json!({ "ok": true }))
 }
 
 async fn api_pull(

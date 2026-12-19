@@ -94,6 +94,7 @@ async function sendToCloudBridge(url, outputName, refererHint) {
         output_name: outputName || null,
         auto_tune: true,
         concurrency: 16,
+        confirm: true,
         headers,
         source: "chrome",
       }),
@@ -238,7 +239,9 @@ chrome.downloads.onCreated.addListener((item) => {
             void chrome.runtime.lastError;
           });
         });
-        if (out.duplicate) {
+        if (out.pending) {
+          // Native IDM "Download File Info" window is now open — no noisy banner needed.
+        } else if (out.duplicate) {
           notify("Already in CloudBridge", out.message || "Skipped duplicate download.");
         } else {
           notify(

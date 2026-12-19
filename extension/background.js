@@ -60,20 +60,27 @@ async function gatherSessionHeaders(url, refererHint) {
 
 async function sendToCloudBridge(url, outputName, refererHint) {
   const headers = await gatherSessionHeaders(url, refererHint);
-  const res = await fetch(`${API_BASE}/api/extension/add`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      url,
-      output_name: outputName || null,
-      auto_tune: true,
-      concurrency: 16,
-      headers,
-      source: "chrome",
-    }),
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return await res.json();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3000);
+  try {
+    const res = await fetch(`${API_BASE}/api/extension/add`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        url,
+        output_name: outputName || null,
+        auto_tune: true,
+        concurrency: 16,
+        headers,
+        source: "chrome",
+      }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function notify(title, message) {
@@ -175,27 +182,41 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   }
 });
 
-// Intercept browser downloads automatically with session headers when enabled
+// Intercept browser downloads automatically with session headers when enabled.
+// Pauses Chrome's transfer immediately so it doesn't race ahead while forwarding.
 chrome.downloads.onCreated.addListener((item) => {
   const url = item.finalUrl || item.url;
   if (!isCapturableUrl(url)) return;
 
   chrome.storage.local.get({ autoCapture: true }, async (data) => {
     if (!data.autoCapture) return;
+    chrome.downloads.pause(item.id, () => {
+      void chrome.runtime.lastError;
+    });
     try {
       const name = filenameFromPath(item.filename);
       const out = await sendToCloudBridge(url, name, item.referrer || null);
       if (out && out.ok) {
         chrome.downloads.cancel(item.id, () => {
-          chrome.downloads.erase({ id: item.id });
+          void chrome.runtime.lastError;
+          chrome.downloads.erase({ id: item.id }, () => {
+            void chrome.runtime.lastError;
+          });
         });
         notify(
           "Captured by CloudBridge",
           name ? `Downloading ${name} fast!` : "Downloading with adaptive acceleration!"
         );
+      } else {
+        chrome.downloads.resume(item.id, () => {
+          void chrome.runtime.lastError;
+        });
       }
     } catch {
-      // CloudBridge isn't running — let Chrome download normally.
+      // CloudBridge isn't running — resume Chrome's download cleanly.
+      chrome.downloads.resume(item.id, () => {
+        void chrome.runtime.lastError;
+      });
     }
   });
 });

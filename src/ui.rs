@@ -203,7 +203,18 @@ pub async fn serve_ui(
 
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let url = format!("http://{}", addr);
-    let listener = tokio::net::TcpListener::bind(addr).await?;
+    let listener = match tokio::net::TcpListener::bind(addr).await {
+        Ok(l) => l,
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            // Single-instance behavior: if CloudBridge is already running, just open the dashboard.
+            if open_browser {
+                let _ = open::that(&url);
+            }
+            println!("CloudBridge is already running at {}", url);
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    };
     println!("CloudBridge IDM Dashboard ready at {}", url);
     println!("Chrome Extension folder: {}", detect_extension_dir());
     println!("(100% local & offline-capable — press Ctrl+C to stop)");

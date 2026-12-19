@@ -80,7 +80,7 @@ Multi-segment acceleration · Adaptive auto-tuning · Browser extensions · LAN/
 | **Chromium Extension (`.zip`)** | [cloudbridge-chromium-v0.5.0.zip](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.5.0/cloudbridge-chromium-v0.5.0.zip) | Chrome, Edge, Brave, Opera, Vivaldi, Arc |
 | **Firefox Extension (`.xpi`)** | [cloudbridge-firefox-v0.5.0.xpi](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.5.0/cloudbridge-firefox-v0.5.0.xpi) | Firefox, Zen, LibreWolf, Floorp |
 
-`CloudBridge-Setup-v0.5.0.exe` SHA-256: `c579b9f4f4067d464f21bdbb5ad37498bdb239dbea947ec4e3dfebf49c98f3f7`
+`CloudBridge-Setup-v0.5.0.exe` SHA-256: `daee88ac5cc85a6f29d4e4539dc15b4a7bf529238a3e91d34dda528061fcdedb`
 
 1. Download and run **[CloudBridge-Setup-v0.5.0.exe](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.5.0/CloudBridge-Setup-v0.5.0.exe)** from **[GitHub Releases](https://github.com/avinashdet-debug/cloudbridge/releases/tag/v0.5.0)**.
 2. Setup installs to `%LOCALAPPDATA%\Programs\CloudBridge` (no admin required), creates Desktop & Start Menu shortcuts, and enables silent Windows auto-startup.

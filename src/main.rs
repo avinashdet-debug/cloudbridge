@@ -5,6 +5,7 @@ mod downloader;
 mod lan;
 mod manifest;
 mod pack;
+mod tray;
 mod ui;
 
 use anyhow::Result;

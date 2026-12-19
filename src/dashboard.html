@@ -306,8 +306,11 @@
   }
   .insp-title { font-weight: 700; font-size: 13.5px; display: flex; align-items: center; gap: 8px; }
   .seg-grid {
-    display: grid; grid-template-columns: repeat(auto-fill, minmax(74px, 1fr)); gap: 6px;
+    display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 6px;
     margin-top: 8px;
+  }
+  @media (max-width: 780px) {
+    .seg-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   }
   .seg {
     height: 22px; border-radius: 6px; position: relative; overflow: hidden;
@@ -1008,13 +1011,14 @@ function renderJobs() {
   const empty = document.getElementById('emptyState');
 
   if (!list.length) {
-    tbody.innerHTML = '';
+    if (tbody.innerHTML !== '') tbody.innerHTML = '';
+    tbody.dataset.lastHtml = '';
     empty.style.display = 'flex';
     return;
   }
   empty.style.display = 'none';
 
-  tbody.innerHTML = list.map(j => {
+  const rowsHtml = list.map(j => {
     const pct = Math.min(100, Math.max(0, j.progress_pct || 0));
     const fillCls = j.status === 'completed' ? 'done' : j.status === 'paused' ? 'paused' : (j.status === 'failed' || j.status === 'cancelled') ? 'failed' : '';
     const srcCls = j.source === 'chrome' ? 'chrome' : j.source === 'cloud' ? 'cloud' : '';
@@ -1062,6 +1066,10 @@ function renderJobs() {
       </tr>
     `;
   }).join('');
+  if (tbody.dataset.lastHtml !== rowsHtml) {
+    tbody.innerHTML = rowsHtml;
+    tbody.dataset.lastHtml = rowsHtml;
+  }
 }
 
 function selectJob(id) {

@@ -199,7 +199,7 @@ pub async fn serve_ui(
         .route("/api/jobs/{id}", delete(api_job_delete))
         .route("/api/open-downloads", post(api_open_downloads))
         .layer(middleware::from_fn(cors_middleware))
-        .with_state(state);
+        .with_state(state.clone());
 
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let url = format!("http://{}", addr);
@@ -218,6 +218,13 @@ pub async fn serve_ui(
     println!("CloudBridge IDM Dashboard ready at {}", url);
     println!("Chrome Extension folder: {}", detect_extension_dir());
     println!("(100% local & offline-capable — press Ctrl+C to stop)");
+
+    // Spawn native Windows system tray icon beside the clock (just like IDM).
+    {
+        let dl_dir = state.cfg.read().await.download_dir.clone();
+        let ext_dir = PathBuf::from(detect_extension_dir());
+        crate::tray::spawn_tray(url.clone(), dl_dir, ext_dir);
+    }
 
     if open_browser {
         open_app_window(&url);
@@ -347,7 +354,7 @@ fn spawn_scheduler_and_resume_watcher(state: UiState) {
 /// Opens the local dashboard as a standalone borderless desktop app window
 /// (no tabs, no address bar) using Edge/Chrome `--app=` mode, falling back
 /// to the system default browser only if neither is installed.
-fn open_app_window(url: &str) {
+pub fn open_app_window(url: &str) {
     #[cfg(target_os = "windows")]
     {
         let candidates = [

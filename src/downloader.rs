@@ -390,7 +390,7 @@ pub fn classify_category(file_name: &str, content_type: Option<&str>) -> String 
 
     if matches!(
         ext,
-        "mp4" | "mkv" | "webm" | "avi" | "mov" | "flv" | "mp3" | "wav" | "flac" | "m4a" | "ogg"
+        "mp4" | "mkv" | "webm" | "avi" | "mov" | "flv" | "mp3" | "wav" | "flac" | "m4a" | "ogg" | "m3u8" | "ts" | "m4s"
     ) || ct.starts_with("video/")
         || ct.starts_with("audio/")
     {

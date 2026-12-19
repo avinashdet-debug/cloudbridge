@@ -2,6 +2,30 @@
   if (window.__cloudbridgeVideoOverlayLoaded) return;
   window.__cloudbridgeVideoOverlayLoaded = true;
 
+  const BLOCKED_HOSTS = [
+    "youtube.com",
+    "youtu.be",
+    "googlevideo.com",
+    "netflix.com",
+    "primevideo.com",
+    "disneyplus.com",
+    "hotstar.com",
+    "hulu.com",
+    "max.com",
+    "spotify.com",
+  ];
+
+  function isBlockedPage() {
+    try {
+      const host = location.hostname.toLowerCase();
+      return BLOCKED_HOSTS.some((d) => host === d || host.endsWith("." + d));
+    } catch {
+      return false;
+    }
+  }
+
+  if (isBlockedPage()) return;
+
   let enabled = true;
   let dismissedForPage = false;
   let currentVideo = null;
@@ -9,6 +33,25 @@
   let hostEl = null;
   let btnEl = null;
   let labelEl = null;
+  let tabHlsItem = null;
+  let lastHlsCheckMs = 0;
+
+  function refreshBestHls() {
+    const now = Date.now();
+    if (now - lastHlsCheckMs < 1500) return;
+    lastHlsCheckMs = now;
+    try {
+      chrome.runtime.sendMessage(
+        { type: "GET_BEST_HLS", pageUrl: location.href },
+        (resp) => {
+          if (chrome.runtime.lastError) return;
+          tabHlsItem = resp && resp.item ? resp.item : null;
+        }
+      );
+    } catch {}
+  }
+
+  refreshBestHls();
 
   chrome.storage?.local?.get({ videoOverlay: true }, (data) => {
     enabled = data.videoOverlay !== false;
@@ -49,7 +92,23 @@
     if (rect.width < 200 || rect.height < 120) return false;
     // Skip silent looping background wallpaper videos unless user has controls.
     if (video.muted && video.loop && !video.controls) return false;
-    return Boolean(resolveDirectVideoUrl(video));
+    return Boolean(resolveDirectVideoUrl(video) || (tabHlsItem && tabHlsItem.url));
+  }
+
+  function resolveDownloadTarget(video) {
+    const direct = resolveDirectVideoUrl(video);
+    if (direct) return { url: direct, name: guessFileName(direct) };
+    if (tabHlsItem && tabHlsItem.url) {
+      const baseTitle = (document.title || "video")
+        .replace(/[<>:"/\\|?*]+/g, "_")
+        .trim()
+        .slice(0, 60);
+      const rawName = tabHlsItem.name || "";
+      const genericHls = /^(master|playlist|index|manifest|stream|chunklist)\.(mp4|ts|m3u8)$/i.test(rawName);
+      const name = !rawName || genericHls ? `${baseTitle || "video"}.mp4` : rawName;
+      return { url: tabHlsItem.url, name };
+    }
+    return null;
   }
 
   function guessFileName(url) {
@@ -165,9 +224,9 @@
     btnEl.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      const url = resolveDirectVideoUrl(currentVideo);
-      if (!url) return;
-      const name = guessFileName(url);
+      const target = resolveDownloadTarget(currentVideo);
+      if (!target) return;
+      const { url, name } = target;
       btnEl.className = "dl";
       labelEl.textContent = "Sending…";
       chrome.runtime.sendMessage(
@@ -231,6 +290,7 @@
     (e) => {
       if (!enabled || dismissedForPage) return;
       const videos = document.querySelectorAll("video");
+      if (videos.length && !tabHlsItem) refreshBestHls();
       for (const v of videos) {
         if (!isEligibleVideo(v)) continue;
         const r = v.getBoundingClientRect();

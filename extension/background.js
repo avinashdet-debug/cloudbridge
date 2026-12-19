@@ -1,8 +1,44 @@
 const API_BASE = "http://127.0.0.1:8787";
 const MIN_SNIFF_BYTES = 2 * 1024 * 1024; // 2 MB threshold for badge detection
 const DUPLICATE_WINDOW_MS = 15000;
+const BLOCKED_HOSTS = [
+  "youtube.com",
+  "youtu.be",
+  "googlevideo.com",
+  "netflix.com",
+  "primevideo.com",
+  "disneyplus.com",
+  "hotstar.com",
+  "hulu.com",
+  "max.com",
+  "spotify.com",
+];
 const detectedByTab = new Map(); // tabId -> [{ url, name, size, type, referer }]
 const recentCaptures = new Map(); // normalizedUrl -> timestamp
+
+function isBlockedHost(url) {
+  if (!url) return false;
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return BLOCKED_HOSTS.some((d) => host === d || host.endsWith("." + d));
+  } catch {
+    return false;
+  }
+}
+
+function isHlsUrl(url) {
+  if (!url) return false;
+  const noQ = String(url).split(/[?#]/)[0].toLowerCase();
+  return noQ.endsWith(".m3u8");
+}
+
+function guessHlsName(url) {
+  const base = guessName(url);
+  if (base.toLowerCase().endsWith(".m3u8")) {
+    return `${base.slice(0, -5)}.mp4`;
+  }
+  return base.includes(".") ? base : `${base}.mp4`;
+}
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.storage.local.get({ autoCapture: true, videoOverlay: true }, (data) => {
@@ -129,6 +165,8 @@ chrome.webRequest.onHeadersReceived.addListener(
   (details) => {
     if (details.tabId < 0 || !isCapturableUrl(details.url)) return;
     if (details.url.startsWith(API_BASE)) return;
+    const initiatorUrl = details.initiator || details.originUrl || null;
+    if (isBlockedHost(details.url) || isBlockedHost(initiatorUrl)) return;
     const headers = details.responseHeaders || [];
     let ct = "";
     let len = 0;
@@ -139,6 +177,7 @@ chrome.webRequest.onHeadersReceived.addListener(
       else if (k === "content-length") len = parseInt(h.value || "0", 10) || 0;
       else if (k === "content-disposition") disp = (h.value || "").toLowerCase();
     }
+    const isHls = isHlsUrl(details.url);
     const isMedia = ct.startsWith("video/") || ct.startsWith("audio/");
     const isDownload =
       disp.includes("attachment") ||
@@ -148,17 +187,18 @@ chrome.webRequest.onHeadersReceived.addListener(
       ct.includes("application/x-rar") ||
       ct.includes("application/pdf");
 
-    if ((isMedia && len >= 512 * 1024) || (isDownload && len >= MIN_SNIFF_BYTES)) {
+    if (isHls || (isMedia && len >= 512 * 1024) || (isDownload && len >= MIN_SNIFF_BYTES)) {
       const list = detectedByTab.get(details.tabId) || [];
       if (!list.some((x) => x.url === details.url)) {
-        list.unshift({
+        const entry = {
           url: details.url,
-          name: guessName(details.url),
-          size: len,
-          type: isMedia ? "media" : "file",
-          referer: details.initiator || null,
-        });
-        if (list.length > 8) list.pop();
+          name: isHls ? guessHlsName(details.url) : guessName(details.url),
+          size: isHls ? 0 : len,
+          type: isHls ? "hls" : isMedia ? "media" : "file",
+          referer: initiatorUrl,
+        };
+        list.unshift(entry);
+        if (list.length > 10) list.pop();
         detectedByTab.set(details.tabId, list);
         updateBadge(details.tabId);
       }
@@ -179,12 +219,32 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   }
 });
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg && msg.type === "GET_DETECTED") {
-    sendResponse({ items: detectedByTab.get(msg.tabId) || [] });
+    const tabId = msg.tabId ?? sender?.tab?.id;
+    sendResponse({ items: (tabId >= 0 && detectedByTab.get(tabId)) || [] });
+    return true;
+  }
+  if (msg && msg.type === "GET_BEST_HLS") {
+    const tabId = msg.tabId ?? sender?.tab?.id;
+    const pageUrl = sender?.tab?.url || msg.pageUrl || "";
+    if (tabId < 0 || isBlockedHost(pageUrl)) {
+      sendResponse({ item: null });
+      return true;
+    }
+    const items = detectedByTab.get(tabId) || [];
+    const hlsItems = items.filter((x) => x.type === "hls" && !isBlockedHost(x.url));
+    // Prefer master/index playlists over segment-only variants if multiple detected.
+    const best =
+      hlsItems.find((x) => /master|playlist|index/i.test(x.url)) || hlsItems[0] || null;
+    sendResponse({ item: best });
     return true;
   }
   if (msg && msg.type === "SEND_URL") {
+    if (isHlsUrl(msg.url) && isBlockedHost(msg.url)) {
+      sendResponse({ ok: false, error: "Excluded domain" });
+      return true;
+    }
     sendToCloudBridge(msg.url, msg.name || null, msg.referer || null)
       .then((res) => sendResponse({ ok: true, res }))
       .catch((err) => sendResponse({ ok: false, error: err.message }));

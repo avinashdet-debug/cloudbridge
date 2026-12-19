@@ -1061,6 +1061,10 @@ async fn spawn_direct_job(
                         None
                     };
                     j.message = format!("{:.1}% · {} active target", j.progress_pct, tgt);
+                } else if ct > 0 {
+                    j.progress_pct = ((cd as f64 / ct as f64) * 100.0).min(99.9);
+                    j.eta_secs = None;
+                    j.message = format!("HLS {}/{} segments ({:.1}%)", cd, ct, j.progress_pct);
                 }
             } else {
                 break;
@@ -1068,6 +1072,9 @@ async fn spawn_direct_job(
         }
     });
 
+    let hls_headers = headers.clone();
+    let hls_output_name = output_name.clone();
+    let max_retries = cfg.max_retries;
     let opts = DownloadOptions {
         concurrency,
         auto_tune,
@@ -1092,14 +1099,28 @@ async fn spawn_direct_job(
     };
 
     tokio::spawn(async move {
-        let res = download_direct(
-            &state.client,
-            &url,
-            &target_dir,
-            &opts,
-            Some(progress.clone()),
-        )
-        .await;
+        let res = if crate::hls::is_hls_url(&url) {
+            crate::hls::download_hls(
+                &state.client,
+                &url,
+                &target_dir,
+                hls_output_name.as_deref(),
+                concurrency,
+                max_retries,
+                &hls_headers,
+                Some(progress.clone()),
+            )
+            .await
+        } else {
+            download_direct(
+                &state.client,
+                &url,
+                &target_dir,
+                &opts,
+                Some(progress.clone()),
+            )
+            .await
+        };
 
         state.handles.write().await.remove(&id);
         let mut completed_file_to_extract: Option<String> = None;
@@ -1205,6 +1226,15 @@ async fn handle_add_direct(
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "ok": false, "error": "URL is required" })),
+        );
+    }
+    if crate::hls::is_hls_url(&trimmed_url) && crate::hls::is_restricted_host(&trimmed_url) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "This domain is excluded from CloudBridge HLS downloads."
+            })),
         );
     }
 
@@ -1413,6 +1443,15 @@ async fn api_extension_add(
                 Json(serde_json::json!({ "ok": false, "error": "URL is required" })),
             );
         }
+        if crate::hls::is_hls_url(&trimmed_url) && crate::hls::is_restricted_host(&trimmed_url) {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "ok": false,
+                    "error": "This domain is excluded from CloudBridge HLS downloads."
+                })),
+            );
+        }
         let cfg = state.cfg.read().await.clone();
         let has_explicit_name = req
             .output_name
@@ -1557,6 +1596,25 @@ async fn api_pending_probe(
             Json(serde_json::json!({ "ok": false, "error": "not found" })),
         );
     };
+    if crate::hls::is_hls_url(&p.url) {
+        let suggested = if p.file_name.to_ascii_lowercase().ends_with(".m3u8") {
+            format!("{}.mp4", &p.file_name[..p.file_name.len() - 5])
+        } else {
+            p.file_name.clone()
+        };
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": true,
+                "info": {
+                    "total_size": 0,
+                    "accept_ranges": true,
+                    "hls": true,
+                    "file_name": suggested,
+                }
+            })),
+        );
+    }
     match probe_remote(&state.client, &p.url, &p.headers).await {
         Ok(info) => (
             StatusCode::OK,

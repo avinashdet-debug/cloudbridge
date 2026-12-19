@@ -2,6 +2,7 @@ mod cache;
 mod cloud;
 mod config;
 mod downloader;
+mod hls;
 mod lan;
 mod manifest;
 mod metalink;

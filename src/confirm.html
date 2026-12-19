@@ -211,14 +211,21 @@ async function init() {
     if (pr.ok) {
       const pd = await pr.json();
       if (pd.ok && pd.info) {
-        document.getElementById("sizePill").textContent = fmtBytes(pd.info.total_size);
-        const rp = document.getElementById("resumePill");
-        if (pd.info.accept_ranges) {
-          rp.textContent = "Resume OK";
+        if (pd.info.hls) {
+          document.getElementById("sizePill").textContent = "HLS Stream";
+          const rp = document.getElementById("resumePill");
+          rp.textContent = "Multi-Segment";
           rp.classList.add("ok");
         } else {
-          rp.textContent = "Single Stream";
-          rp.classList.add("warn");
+          document.getElementById("sizePill").textContent = fmtBytes(pd.info.total_size);
+          const rp = document.getElementById("resumePill");
+          if (pd.info.accept_ranges) {
+            rp.textContent = "Resume OK";
+            rp.classList.add("ok");
+          } else {
+            rp.textContent = "Single Stream";
+            rp.classList.add("warn");
+          }
         }
         if (pd.info.file_name && !d.has_explicit_name) {
           document.getElementById("fileName").value = pd.info.file_name;

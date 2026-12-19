@@ -338,6 +338,7 @@ dependencies = [
  "sha2",
  "tokio",
  "toml",
+ "url",
  "uuid",
  "windows-sys 0.59.0",
  "zstd",

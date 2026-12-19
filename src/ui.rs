@@ -206,9 +206,9 @@ pub async fn serve_ui(
     let listener = match tokio::net::TcpListener::bind(addr).await {
         Ok(l) => l,
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-            // Single-instance behavior: if CloudBridge is already running, just open the dashboard.
+            // Single-instance behavior: if CloudBridge is already running, open the app window.
             if open_browser {
-                let _ = open::that(&url);
+                open_app_window(&url);
             }
             println!("CloudBridge is already running at {}", url);
             return Ok(());
@@ -220,7 +220,7 @@ pub async fn serve_ui(
     println!("(100% local & offline-capable — press Ctrl+C to stop)");
 
     if open_browser {
-        let _ = open::that(&url);
+        open_app_window(&url);
     }
 
     axum::serve(listener, app)
@@ -342,6 +342,37 @@ fn spawn_scheduler_and_resume_watcher(state: UiState) {
             }
         }
     });
+}
+
+/// Opens the local dashboard as a standalone borderless desktop app window
+/// (no tabs, no address bar) using Edge/Chrome `--app=` mode, falling back
+/// to the system default browser only if neither is installed.
+fn open_app_window(url: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        let candidates = [
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        ];
+        if let Some(browser) = candidates.iter().find(|p| std::path::Path::new(p).is_file()) {
+            let mut cmd = std::process::Command::new(browser);
+            cmd.arg(format!("--app={}", url))
+                .arg("--window-size=1280,820")
+                .arg("--disable-extensions");
+            // Keep app window isolated in its own profile so it never merges with browsing tabs.
+            if let Some(local) = dirs::data_local_dir() {
+                let app_profile = local.join("CloudBridge").join("app_window");
+                let _ = std::fs::create_dir_all(&app_profile);
+                cmd.arg(format!("--user-data-dir={}", app_profile.display()));
+            }
+            if cmd.spawn().is_ok() {
+                return;
+            }
+        }
+    }
+    let _ = open::that(url);
 }
 
 async fn cors_middleware(req: Request, next: Next) -> Response {

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "CloudBridge Downloader",
-  "version": "0.4.0",
-  "description": "Session-aware download capture (Referer/Cookie/UA), large-file & media detector badge, and fast multi-thread CloudBridge routing.",
+  "version": "0.4.2",
+  "description": "Session-aware download capture, IDM-style floating download button over direct videos, large-file sniffer badge, and multi-thread CloudBridge routing.",
   "permissions": [
     "downloads",
     "contextMenus",
@@ -20,6 +20,14 @@
   "background": {
     "service_worker": "background.js"
   },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ],
   "action": {
     "default_popup": "popup.html",
     "default_title": "CloudBridge Downloader",

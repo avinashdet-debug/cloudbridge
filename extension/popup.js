@@ -2,6 +2,7 @@ const API_BASE = "http://127.0.0.1:8787";
 
 const statusPill = document.getElementById("statusPill");
 const captureToggle = document.getElementById("captureToggle");
+const videoOverlayToggle = document.getElementById("videoOverlayToggle");
 const quickUrl = document.getElementById("quickUrl");
 const dlBtn = document.getElementById("dlBtn");
 const msg = document.getElementById("msg");
@@ -9,13 +10,19 @@ const jobsList = document.getElementById("jobsList");
 const detectedCard = document.getElementById("detectedCard");
 const detectedList = document.getElementById("detectedList");
 
-chrome.storage.local.get({ autoCapture: true }, (data) => {
+chrome.storage.local.get({ autoCapture: true, videoOverlay: true }, (data) => {
   captureToggle.checked = !!data.autoCapture;
+  videoOverlayToggle.checked = data.videoOverlay !== false;
 });
 
 captureToggle.addEventListener("change", () => {
   chrome.storage.local.set({ autoCapture: captureToggle.checked });
   msg.textContent = captureToggle.checked ? "Auto-capture enabled" : "Auto-capture paused";
+});
+
+videoOverlayToggle.addEventListener("change", () => {
+  chrome.storage.local.set({ videoOverlay: videoOverlayToggle.checked });
+  msg.textContent = videoOverlayToggle.checked ? "Floating video button ON" : "Floating video button OFF";
 });
 
 document.getElementById("openDash").addEventListener("click", () => {

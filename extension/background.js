@@ -3,10 +3,11 @@ const MIN_SNIFF_BYTES = 2 * 1024 * 1024; // 2 MB threshold for badge detection
 const detectedByTab = new Map(); // tabId -> [{ url, name, size, type, referer }]
 
 chrome.runtime.onInstalled.addListener(() => {
-  chrome.storage.local.get({ autoCapture: true }, (data) => {
-    if (data.autoCapture === undefined) {
-      chrome.storage.local.set({ autoCapture: true });
-    }
+  chrome.storage.local.get({ autoCapture: true, videoOverlay: true }, (data) => {
+    const patch = {};
+    if (data.autoCapture === undefined) patch.autoCapture = true;
+    if (data.videoOverlay === undefined) patch.videoOverlay = true;
+    if (Object.keys(patch).length) chrome.storage.local.set(patch);
   });
 
   chrome.contextMenus.removeAll(() => {

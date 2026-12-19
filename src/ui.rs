@@ -1,0 +1,1396 @@
+use crate::cache::ChunkCache;
+use crate::cloud::{
+    bench_endpoints, list_github_releases, list_github_runs, submit_github_job, CloudJobRequest,
+};
+use crate::config::AppConfig;
+use crate::downloader::{
+    build_http_client, classify_category, download_direct, probe_remote, pull_manifest,
+    DownloadOptions, ProgressHandle, RequestHeaders, SegmentSnapshot, SpeedLimiter,
+    CANCELLED_SENTINEL, PAUSED_SENTINEL,
+};
+use crate::manifest::{sha256_file, write_atomic};
+use anyhow::Result;
+use axum::{
+    extract::{Path, Query, Request, State},
+    http::{header, HeaderValue, Method, StatusCode},
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Response},
+    routing::{delete, get, post},
+    Json, Router,
+};
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use tokio::sync::RwLock;
+use uuid::Uuid;
+
+#[derive(Clone)]
+struct UiState {
+    cfg: Arc<RwLock<AppConfig>>,
+    cfg_path: PathBuf,
+    cache: ChunkCache,
+    client: Client,
+    limiter: Arc<SpeedLimiter>,
+    jobs: Arc<RwLock<Vec<TrackedJob>>>,
+    handles: Arc<RwLock<HashMap<String, ProgressHandle>>>,
+    /// Session headers kept strictly in memory (never written to jobs.json on disk).
+    session_headers: Arc<RwLock<HashMap<String, RequestHeaders>>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrackedJob {
+    pub id: String,
+    pub kind: String, // "direct" | "manifest"
+    pub file_name: String,
+    pub category: String,
+    pub target: String,
+    #[serde(default)]
+    pub mirrors: Vec<String>,
+    pub save_path: String,
+    pub status: String, // "running" | "paused" | "scheduled" | "completed" | "failed" | "cancelled"
+    pub progress_pct: f64,
+    pub done_bytes: u64,
+    pub total_bytes: u64,
+    pub speed_mbps: f64,
+    pub eta_secs: Option<u64>,
+    pub chunks_done: usize,
+    pub chunks_total: usize,
+    pub concurrency: usize,
+    #[serde(default)]
+    pub auto_tune: bool,
+    #[serde(default)]
+    pub tuning_note: String,
+    pub resumable: bool,
+    pub source: String, // "app" | "chrome" | "cloud"
+    pub lan_peer: Option<String>,
+    #[serde(default)]
+    pub expected_sha256: Option<String>,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    #[serde(default = "default_hash_status")]
+    pub hash_status: String, // "none" | "verified" | "mismatch" | "computed" | "skipped"
+    #[serde(default)]
+    pub segments: Vec<SegmentSnapshot>,
+    pub message: String,
+    pub created_at: String,
+}
+
+fn default_hash_status() -> String {
+    "none".to_string()
+}
+
+#[derive(Debug, Deserialize)]
+struct ProbeReq {
+    url: String,
+    #[serde(default)]
+    headers: Option<RequestHeaders>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DirectFetchReq {
+    url: String,
+    output_name: Option<String>,
+    concurrency: Option<usize>,
+    auto_tune: Option<bool>,
+    #[serde(default)]
+    mirrors: Vec<String>,
+    expected_sha256: Option<String>,
+    headers: Option<RequestHeaders>,
+    scheduled: Option<bool>,
+    source: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PullManifestReq {
+    manifest: String,
+    lan_peer: Option<String>,
+    concurrency: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CloudSubmitReq {
+    source_url: String,
+    output_name: Option<String>,
+    chunk_size_mb: Option<u32>,
+    zstd_level: Option<i32>,
+    extract_subpath: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SettingsUpdateReq {
+    concurrency: Option<usize>,
+    auto_concurrency: Option<bool>,
+    speed_limit_mbps: Option<f64>,
+    auto_resume_online: Option<bool>,
+    schedule_enabled: Option<bool>,
+    schedule_start: Option<String>,
+    schedule_end: Option<String>,
+    download_dir: Option<String>,
+    github_repo: Option<String>,
+    r2_public_url: Option<String>,
+    oracle_peer_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct DeleteJobQuery {
+    #[serde(default)]
+    delete_file: bool,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ClearCompletedReq {
+    #[serde(default)]
+    delete_files: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct VerifyReq {
+    expected_sha256: Option<String>,
+}
+
+pub async fn serve_ui(
+    cfg: AppConfig,
+    cache: ChunkCache,
+    port: u16,
+    open_browser: bool,
+) -> Result<()> {
+    cache.ensure_dirs()?;
+    let cfg_path = AppConfig::default_config_path();
+    let jobs_path = cfg.jobs_state_path();
+    let initial_jobs = load_persisted_jobs(&jobs_path);
+    let limiter = SpeedLimiter::new(cfg.speed_limit_mbps);
+
+    let state = UiState {
+        cfg: Arc::new(RwLock::new(cfg)),
+        cfg_path,
+        cache,
+        client: build_http_client()?,
+        limiter,
+        jobs: Arc::new(RwLock::new(initial_jobs)),
+        handles: Arc::new(RwLock::new(HashMap::new())),
+        session_headers: Arc::new(RwLock::new(HashMap::new())),
+    };
+
+    // Background scheduler + Wi-Fi reconnect auto-resume loop.
+    spawn_scheduler_and_resume_watcher(state.clone());
+
+    let app = Router::new()
+        .route("/", get(index_html))
+        .route("/api/health", get(api_health))
+        .route("/api/status", get(api_status))
+        .route("/api/settings", get(api_settings_get).post(api_settings_set))
+        .route("/api/probe", post(api_probe))
+        .route("/api/bench", post(api_bench))
+        .route("/api/fetch", post(api_fetch))
+        .route("/api/extension/add", post(api_extension_add))
+        .route("/api/pull", post(api_pull))
+        .route("/api/cloud/submit", post(api_cloud_submit))
+        .route("/api/cloud/jobs", get(api_cloud_jobs))
+        .route("/api/jobs", get(api_jobs))
+        .route("/api/jobs/clear-completed", post(api_jobs_clear_completed))
+        .route("/api/jobs/{id}/pause", post(api_job_pause))
+        .route("/api/jobs/{id}/resume", post(api_job_resume))
+        .route("/api/jobs/{id}/verify", post(api_job_verify))
+        .route("/api/jobs/{id}/open-folder", post(api_job_open_folder))
+        .route("/api/jobs/{id}", delete(api_job_delete))
+        .route("/api/open-downloads", post(api_open_downloads))
+        .layer(middleware::from_fn(cors_middleware))
+        .with_state(state);
+
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let url = format!("http://{}", addr);
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    println!("CloudBridge IDM Dashboard ready at {}", url);
+    println!("Chrome Extension folder: {}", detect_extension_dir());
+    println!("(100% local & offline-capable — press Ctrl+C to stop)");
+
+    if open_browser {
+        let _ = open::that(&url);
+    }
+
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await?;
+    Ok(())
+}
+
+fn load_persisted_jobs(path: &PathBuf) -> Vec<TrackedJob> {
+    if !path.exists() {
+        return Vec::new();
+    }
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(mut jobs) = serde_json::from_str::<Vec<TrackedJob>>(&raw) else {
+        return Vec::new();
+    };
+    // Any job left "running" before restart is safely marked "paused" for instant resume.
+    for j in &mut jobs {
+        if j.status == "running" {
+            j.status = "paused".to_string();
+            j.speed_mbps = 0.0;
+            j.eta_secs = None;
+            j.message = "Interrupted on restart — click Resume".to_string();
+        }
+    }
+    jobs
+}
+
+async fn persist_jobs(state: &UiState) {
+    let path = { state.cfg.read().await.jobs_state_path() };
+    let jobs = state.jobs.read().await.clone();
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+    if let Ok(json) = serde_json::to_string_pretty(&jobs) {
+        let _ = write_atomic(&path, json.as_bytes());
+    }
+}
+
+fn spawn_scheduler_and_resume_watcher(state: UiState) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(15));
+        loop {
+            tick.tick().await;
+            let cfg = state.cfg.read().await.clone();
+            let in_window = cfg.within_schedule_now();
+
+            // Check if any scheduled or auto-resumable jobs are waiting.
+            let candidate_ids: Vec<(String, String)> = {
+                let list = state.jobs.read().await;
+                list.iter()
+                    .filter(|j| {
+                        j.kind == "direct"
+                            && ((j.status == "scheduled" && in_window)
+                                || (cfg.auto_resume_online
+                                    && j.status == "failed"
+                                    && (j.message.contains("connection")
+                                        || j.message.contains("timed out")
+                                        || j.message.contains("dns"))))
+                    })
+                    .map(|j| (j.id.clone(), j.status.clone()))
+                    .collect()
+            };
+
+            if candidate_ids.is_empty() {
+                continue;
+            }
+
+            // Light connectivity check before auto-resuming failed network jobs.
+            let needs_net_check = candidate_ids.iter().any(|(_, s)| s == "failed");
+            let online = if needs_net_check {
+                state
+                    .client
+                    .head("https://www.google.com/robots.txt")
+                    .timeout(std::time::Duration::from_secs(4))
+                    .send()
+                    .await
+                    .is_ok()
+            } else {
+                true
+            };
+
+            for (id, st) in candidate_ids {
+                if st == "failed" && !online {
+                    continue;
+                }
+                let maybe_job = {
+                    let list = state.jobs.read().await;
+                    list.iter().find(|j| j.id == id).cloned()
+                };
+                if let Some(job) = maybe_job {
+                    let headers = state
+                        .session_headers
+                        .read()
+                        .await
+                        .get(&job.id)
+                        .cloned()
+                        .unwrap_or_default();
+                    spawn_direct_job(
+                        state.clone(),
+                        job.id,
+                        job.target,
+                        Some(job.file_name),
+                        job.concurrency.clamp(1, 32),
+                        job.auto_tune,
+                        job.mirrors,
+                        job.expected_sha256,
+                        headers,
+                        job.source,
+                    )
+                    .await;
+                }
+            }
+        }
+    });
+}
+
+async fn cors_middleware(req: Request, next: Next) -> Response {
+    let origin = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+
+    if req.method() == Method::OPTIONS {
+        let mut resp = StatusCode::NO_CONTENT.into_response();
+        apply_cors(resp.headers_mut(), &origin);
+        return resp;
+    }
+
+    let mut resp = next.run(req).await;
+    apply_cors(resp.headers_mut(), &origin);
+    resp
+}
+
+fn apply_cors(headers: &mut axum::http::HeaderMap, origin: &str) {
+    // Only allow trusted local origins & browser extensions (safe for session headers).
+    let allowed = origin.starts_with("chrome-extension://")
+        || origin.starts_with("moz-extension://")
+        || origin.starts_with("http://127.0.0.1")
+        || origin.starts_with("http://localhost");
+    if allowed {
+        if let Ok(v) = HeaderValue::from_str(origin) {
+            headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, v);
+        }
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static("GET, POST, DELETE, OPTIONS"),
+        );
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static("Content-Type"),
+        );
+    }
+}
+
+fn detect_extension_dir() -> String {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let candidate = cwd.join("extension");
+    if candidate.exists() {
+        return candidate.display().to_string();
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(root) = exe
+            .parent()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+        {
+            let ext = root.join("extension");
+            if ext.exists() {
+                return ext.display().to_string();
+            }
+        }
+    }
+    candidate.display().to_string()
+}
+
+fn guess_name_from_url(url: &str) -> String {
+    let no_q = url.split('?').next().unwrap_or(url);
+    let last = no_q.rsplit('/').next().unwrap_or("");
+    if !last.is_empty() && last.contains('.') {
+        last.to_string()
+    } else {
+        "download.bin".to_string()
+    }
+}
+
+async fn index_html() -> Html<&'static str> {
+    Html(include_str!("dashboard.html"))
+}
+
+async fn api_health() -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "ok": true,
+        "app": "CloudBridge",
+        "version": env!("CARGO_PKG_VERSION"),
+    }))
+}
+
+async fn api_status(State(state): State<UiState>) -> Json<serde_json::Value> {
+    let cfg = state.cfg.read().await.clone();
+    let cache_stats = state.cache.stats().ok();
+    let manifests = state.cache.list_manifests().unwrap_or_default();
+    Json(serde_json::json!({
+        "download_dir": cfg.download_dir.display().to_string(),
+        "cache_dir": cfg.cache_dir.display().to_string(),
+        "extension_dir": detect_extension_dir(),
+        "concurrency": cfg.concurrency,
+        "auto_concurrency": cfg.auto_concurrency,
+        "speed_limit_mbps": cfg.speed_limit_mbps,
+        "auto_resume_online": cfg.auto_resume_online,
+        "schedule_enabled": cfg.schedule_enabled,
+        "schedule_start": cfg.schedule_start,
+        "schedule_end": cfg.schedule_end,
+        "within_schedule": cfg.within_schedule_now(),
+        "github_repo": cfg.github.repo,
+        "github_token_configured": cfg.github_token().is_some(),
+        "endpoints": cfg.endpoints,
+        "cache": cache_stats,
+        "manifests": manifests,
+    }))
+}
+
+async fn api_settings_get(State(state): State<UiState>) -> Json<serde_json::Value> {
+    let cfg = state.cfg.read().await.clone();
+    Json(serde_json::json!({
+        "download_dir": cfg.download_dir.display().to_string(),
+        "concurrency": cfg.concurrency,
+        "auto_concurrency": cfg.auto_concurrency,
+        "speed_limit_mbps": cfg.speed_limit_mbps,
+        "auto_resume_online": cfg.auto_resume_online,
+        "schedule_enabled": cfg.schedule_enabled,
+        "schedule_start": cfg.schedule_start,
+        "schedule_end": cfg.schedule_end,
+        "within_schedule": cfg.within_schedule_now(),
+        "github_repo": cfg.github.repo,
+        "r2_public_url": cfg.r2_public_url,
+        "oracle_peer_url": cfg.oracle_peer_url,
+    }))
+}
+
+async fn api_settings_set(
+    State(state): State<UiState>,
+    Json(req): Json<SettingsUpdateReq>,
+) -> impl IntoResponse {
+    let snapshot = {
+        let mut cfg = state.cfg.write().await;
+        if let Some(c) = req.concurrency {
+            cfg.concurrency = c.clamp(1, 32);
+        }
+        if let Some(ac) = req.auto_concurrency {
+            cfg.auto_concurrency = ac;
+        }
+        if let Some(lim) = req.speed_limit_mbps {
+            let safe = if lim.is_finite() && lim > 0.0 {
+                lim.min(10000.0)
+            } else {
+                0.0
+            };
+            cfg.speed_limit_mbps = safe;
+            state.limiter.set_limit_mbps(safe);
+        }
+        if let Some(ar) = req.auto_resume_online {
+            cfg.auto_resume_online = ar;
+        }
+        if let Some(se) = req.schedule_enabled {
+            cfg.schedule_enabled = se;
+        }
+        if let Some(ss) = req.schedule_start {
+            if !ss.trim().is_empty() {
+                cfg.schedule_start = ss.trim().to_string();
+            }
+        }
+        if let Some(se) = req.schedule_end {
+            if !se.trim().is_empty() {
+                cfg.schedule_end = se.trim().to_string();
+            }
+        }
+        if let Some(dd) = req.download_dir {
+            if !dd.trim().is_empty() {
+                let pb = PathBuf::from(dd.trim());
+                let _ = std::fs::create_dir_all(&pb);
+                cfg.download_dir = pb;
+            }
+        }
+        if let Some(repo) = req.github_repo {
+            cfg.github.repo = repo.trim().to_string();
+        }
+        if let Some(r2) = req.r2_public_url {
+            cfg.r2_public_url = r2.trim().trim_end_matches('/').to_string();
+        }
+        if let Some(oracle) = req.oracle_peer_url {
+            let trimmed = oracle.trim().trim_end_matches('/').to_string();
+            cfg.oracle_peer_url = trimmed.clone();
+            // Auto-register Oracle peer as a benchmarkable endpoint if provided.
+            cfg.endpoints.retain(|e| e.name != "Oracle Always Free Peer");
+            if !trimmed.is_empty() {
+                cfg.endpoints.push(crate::config::CloudEndpoint {
+                    name: "Oracle Always Free Peer".to_string(),
+                    url: format!("{}/health", trimmed),
+                });
+            }
+        }
+        cfg.clone()
+    };
+
+    if let Err(e) = snapshot.save(&state.cfg_path) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        );
+    }
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok": true,
+            "download_dir": snapshot.download_dir.display().to_string(),
+            "concurrency": snapshot.concurrency,
+            "auto_concurrency": snapshot.auto_concurrency,
+            "speed_limit_mbps": snapshot.speed_limit_mbps,
+            "auto_resume_online": snapshot.auto_resume_online,
+            "schedule_enabled": snapshot.schedule_enabled,
+            "schedule_start": snapshot.schedule_start,
+            "schedule_end": snapshot.schedule_end,
+            "within_schedule": snapshot.within_schedule_now(),
+            "github_repo": snapshot.github.repo,
+            "r2_public_url": snapshot.r2_public_url,
+            "oracle_peer_url": snapshot.oracle_peer_url,
+        })),
+    )
+}
+
+async fn api_probe(
+    State(state): State<UiState>,
+    Json(req): Json<ProbeReq>,
+) -> impl IntoResponse {
+    if req.url.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "URL is required" })),
+        );
+    }
+    let headers = req.headers.unwrap_or_default();
+    match probe_remote(&state.client, req.url.trim(), &headers).await {
+        Ok(res) => (StatusCode::OK, Json(serde_json::json!({ "ok": true, "info": res }))),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        ),
+    }
+}
+
+async fn api_bench(State(state): State<UiState>) -> Json<serde_json::Value> {
+    let endpoints = state.cfg.read().await.endpoints.clone();
+    let results = bench_endpoints(&state.client, &endpoints).await;
+    Json(serde_json::json!({ "results": results }))
+}
+
+async fn api_jobs(State(state): State<UiState>) -> Json<serde_json::Value> {
+    let jobs = state.jobs.read().await.clone();
+    let total_speed_mbps: f64 = jobs
+        .iter()
+        .filter(|j| j.status == "running")
+        .map(|j| j.speed_mbps)
+        .sum();
+    let active_threads: usize = jobs
+        .iter()
+        .filter(|j| j.status == "running")
+        .map(|j| {
+            j.segments
+                .iter()
+                .filter(|s| s.status == "active")
+                .count()
+                .max(1)
+        })
+        .sum();
+    let total_completed_bytes: u64 = jobs
+        .iter()
+        .filter(|j| j.status == "completed")
+        .map(|j| j.total_bytes)
+        .sum();
+    let running_count = jobs.iter().filter(|j| j.status == "running").count();
+
+    Json(serde_json::json!({
+        "jobs": jobs,
+        "summary": {
+            "total_speed_mbps": total_speed_mbps,
+            "active_threads": active_threads,
+            "running_count": running_count,
+            "total_completed_bytes": total_completed_bytes,
+            "total_jobs": jobs.len(),
+        }
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn spawn_direct_job(
+    state: UiState,
+    id: String,
+    url: String,
+    output_name: Option<String>,
+    concurrency: usize,
+    auto_tune: bool,
+    mirrors: Vec<String>,
+    expected_sha256: Option<String>,
+    headers: RequestHeaders,
+    source: String,
+) {
+    let cfg = state.cfg.read().await.clone();
+    let progress = ProgressHandle::new();
+    {
+        state.handles.write().await.insert(id.clone(), progress.clone());
+        if headers.referer.is_some() || headers.cookie.is_some() || headers.user_agent.is_some() {
+            state.session_headers.write().await.insert(id.clone(), headers.clone());
+        }
+    }
+
+    let initial_name = output_name
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| guess_name_from_url(&url));
+    let category = classify_category(&initial_name, None);
+
+    {
+        let mut list = state.jobs.write().await;
+        if let Some(existing) = list.iter_mut().find(|j| j.id == id) {
+            existing.status = "running".to_string();
+            existing.message = "Resuming connections…".to_string();
+            existing.speed_mbps = 0.0;
+            existing.auto_tune = auto_tune;
+            existing.concurrency = concurrency;
+            if !mirrors.is_empty() {
+                existing.mirrors = mirrors.clone();
+            }
+            if expected_sha256.is_some() {
+                existing.expected_sha256 = expected_sha256.clone();
+            }
+        } else {
+            list.insert(
+                0,
+                TrackedJob {
+                    id: id.clone(),
+                    kind: "direct".to_string(),
+                    file_name: initial_name,
+                    category,
+                    target: url.clone(),
+                    mirrors: mirrors.clone(),
+                    save_path: cfg.download_dir.display().to_string(),
+                    status: "running".to_string(),
+                    progress_pct: 0.0,
+                    done_bytes: 0,
+                    total_bytes: 0,
+                    speed_mbps: 0.0,
+                    eta_secs: None,
+                    chunks_done: 0,
+                    chunks_total: 0,
+                    concurrency,
+                    auto_tune,
+                    tuning_note: if auto_tune {
+                        "Auto-tune: probing…".to_string()
+                    } else {
+                        format!("Manual: {} threads", concurrency)
+                    },
+                    resumable: true,
+                    source,
+                    lan_peer: None,
+                    expected_sha256: expected_sha256.clone(),
+                    sha256: None,
+                    hash_status: "none".to_string(),
+                    segments: Vec::new(),
+                    message: "Connecting…".to_string(),
+                    created_at: chrono::Utc::now().to_rfc3339(),
+                },
+            );
+        }
+    }
+    persist_jobs(&state).await;
+
+    let jobs_mon = state.jobs.clone();
+    let id_mon = id.clone();
+    let prog_mon = progress.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_millis(250));
+        let mut last_bytes = 0u64;
+        let mut last_time = std::time::Instant::now();
+        let mut smoothed_mbps = 0.0f64;
+
+        loop {
+            tick.tick().await;
+            let now = std::time::Instant::now();
+            let dt = now.duration_since(last_time).as_secs_f64().max(0.05);
+            let done = prog_mon.done_bytes.load(Ordering::Relaxed);
+            let total = prog_mon.total_bytes.load(Ordering::Relaxed);
+            let delta = done.saturating_sub(last_bytes);
+            let inst_mbps = (delta as f64 * 8.0) / (dt * 1_000_000.0);
+            smoothed_mbps = if smoothed_mbps == 0.0 {
+                inst_mbps
+            } else {
+                smoothed_mbps * 0.55 + inst_mbps * 0.45
+            };
+            last_bytes = done;
+            last_time = now;
+
+            let cd = prog_mon.chunks_done.load(Ordering::Relaxed);
+            let ct = prog_mon.chunks_total.load(Ordering::Relaxed);
+            let resumable = prog_mon.resumable.load(Ordering::Relaxed);
+            let fname = prog_mon.file_name.read().map(|s| s.clone()).unwrap_or_default();
+            let spath = prog_mon.save_path.read().map(|s| s.clone()).unwrap_or_default();
+            let tnote = prog_mon.tuning_note.read().map(|s| s.clone()).unwrap_or_default();
+            let segs = prog_mon.segments.read().map(|s| s.clone()).unwrap_or_default();
+            let tgt = prog_mon.active_threads_target.load(Ordering::Relaxed);
+
+            let mut list = jobs_mon.write().await;
+            if let Some(j) = list.iter_mut().find(|j| j.id == id_mon) {
+                if j.status != "running" {
+                    break;
+                }
+                if !fname.is_empty() {
+                    j.file_name = fname;
+                    j.category = classify_category(&j.file_name, None);
+                }
+                if !spath.is_empty() {
+                    j.save_path = spath;
+                }
+                if !tnote.is_empty() {
+                    j.tuning_note = tnote;
+                }
+                j.resumable = resumable;
+                j.done_bytes = done;
+                j.total_bytes = total;
+                j.speed_mbps = smoothed_mbps;
+                j.chunks_done = cd;
+                j.chunks_total = ct;
+                j.segments = segs;
+                if total > 0 {
+                    j.progress_pct = ((done as f64 / total as f64) * 100.0).min(100.0);
+                    let remaining = total.saturating_sub(done) as f64;
+                    let bps = (smoothed_mbps * 1_000_000.0) / 8.0;
+                    j.eta_secs = if bps > 100.0 {
+                        Some((remaining / bps).ceil() as u64)
+                    } else {
+                        None
+                    };
+                    j.message = format!("{:.1}% · {} active target", j.progress_pct, tgt);
+                }
+            } else {
+                break;
+            }
+        }
+    });
+
+    let opts = DownloadOptions {
+        concurrency,
+        auto_tune,
+        max_retries: cfg.max_retries,
+        retry_backoff_secs: cfg.retry_backoff_secs,
+        lan_peer_url: None,
+        output_name,
+        mirrors,
+        headers,
+        expected_sha256,
+        limiter: Some(state.limiter.clone()),
+    };
+
+    tokio::spawn(async move {
+        let res = download_direct(
+            &state.client,
+            &url,
+            &cfg.download_dir,
+            &opts,
+            Some(progress.clone()),
+        )
+        .await;
+
+        state.handles.write().await.remove(&id);
+        {
+            let mut list = state.jobs.write().await;
+            if let Some(j) = list.iter_mut().find(|j| j.id == id) {
+                j.speed_mbps = 0.0;
+                j.eta_secs = Some(0);
+                if let Ok(segs) = progress.segments.read() {
+                    j.segments = segs.clone();
+                }
+                match res {
+                    Ok(rep) => {
+                        j.status = "completed".to_string();
+                        j.file_name = rep.file_name;
+                        j.category = classify_category(&j.file_name, None);
+                        j.save_path = rep.output_path;
+                        j.progress_pct = 100.0;
+                        j.done_bytes = rep.total_bytes;
+                        j.total_bytes = rep.total_bytes;
+                        j.chunks_done = rep.chunks_total;
+                        j.chunks_total = rep.chunks_total;
+                        j.sha256 = rep.sha256;
+                        j.hash_status = rep.hash_status.clone();
+                        j.tuning_note = rep.tuning_note;
+                        let hash_tag = match rep.hash_status.as_str() {
+                            "verified" => " · SHA-256 Verified",
+                            "mismatch" => " · HASH MISMATCH!",
+                            "computed" => " · SHA-256 Ready",
+                            _ => "",
+                        };
+                        j.message = format!(
+                            "Completed in {:.2}s ({:.2} Mbps){}",
+                            rep.elapsed_secs, rep.effective_mbps, hash_tag
+                        );
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        if msg.contains(PAUSED_SENTINEL) {
+                            j.status = "paused".to_string();
+                            j.eta_secs = None;
+                            j.message = "Paused — resume anytime".to_string();
+                        } else if msg.contains(CANCELLED_SENTINEL) {
+                            j.status = "cancelled".to_string();
+                            j.eta_secs = None;
+                            j.message = "Cancelled".to_string();
+                        } else {
+                            j.status = "failed".to_string();
+                            j.eta_secs = None;
+                            j.message = msg;
+                        }
+                    }
+                }
+            }
+        }
+        persist_jobs(&state).await;
+    });
+}
+
+async fn handle_add_direct(
+    state: UiState,
+    req: DirectFetchReq,
+    default_source: &str,
+) -> (StatusCode, Json<serde_json::Value>) {
+    if req.url.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "URL is required" })),
+        );
+    }
+    let cfg = state.cfg.read().await.clone();
+    let id = Uuid::new_v4().to_string();
+    let concurrency = req.concurrency.unwrap_or(cfg.concurrency).clamp(1, 32);
+    let auto_tune = req.auto_tune.unwrap_or(cfg.auto_concurrency);
+    let headers = req.headers.unwrap_or_default();
+    let source = req.source.unwrap_or_else(|| default_source.to_string());
+
+    // Queue as "scheduled" if requested OR schedule is active and we're outside the window.
+    let should_schedule = req.scheduled.unwrap_or(false) && !cfg.within_schedule_now();
+    if should_schedule {
+        let initial_name = req
+            .output_name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| guess_name_from_url(req.url.trim()));
+        if headers.referer.is_some() || headers.cookie.is_some() || headers.user_agent.is_some() {
+            state.session_headers.write().await.insert(id.clone(), headers);
+        }
+        state.jobs.write().await.insert(
+            0,
+            TrackedJob {
+                id: id.clone(),
+                kind: "direct".to_string(),
+                category: classify_category(&initial_name, None),
+                file_name: initial_name,
+                target: req.url.trim().to_string(),
+                mirrors: req.mirrors,
+                save_path: cfg.download_dir.display().to_string(),
+                status: "scheduled".to_string(),
+                progress_pct: 0.0,
+                done_bytes: 0,
+                total_bytes: 0,
+                speed_mbps: 0.0,
+                eta_secs: None,
+                chunks_done: 0,
+                chunks_total: 0,
+                concurrency,
+                auto_tune,
+                tuning_note: format!("Waiting for schedule ({}–{})", cfg.schedule_start, cfg.schedule_end),
+                resumable: true,
+                source,
+                lan_peer: None,
+                expected_sha256: req.expected_sha256,
+                sha256: None,
+                hash_status: "none".to_string(),
+                segments: Vec::new(),
+                message: format!("Scheduled ({}–{})", cfg.schedule_start, cfg.schedule_end),
+                created_at: chrono::Utc::now().to_rfc3339(),
+            },
+        );
+        persist_jobs(&state).await;
+        return (
+            StatusCode::ACCEPTED,
+            Json(serde_json::json!({ "ok": true, "id": id, "scheduled": true })),
+        );
+    }
+
+    spawn_direct_job(
+        state,
+        id.clone(),
+        req.url.trim().to_string(),
+        req.output_name.filter(|s| !s.trim().is_empty()),
+        concurrency,
+        auto_tune,
+        req.mirrors,
+        req.expected_sha256.filter(|s| !s.trim().is_empty()),
+        headers,
+        source,
+    )
+    .await;
+
+    (
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({ "ok": true, "id": id })),
+    )
+}
+
+async fn api_fetch(
+    State(state): State<UiState>,
+    Json(req): Json<DirectFetchReq>,
+) -> impl IntoResponse {
+    handle_add_direct(state, req, "app").await
+}
+
+async fn api_extension_add(
+    State(state): State<UiState>,
+    Json(req): Json<DirectFetchReq>,
+) -> impl IntoResponse {
+    let (status, mut json) = handle_add_direct(state, req, "chrome").await;
+    if let Some(obj) = json.0.as_object_mut() {
+        obj.insert(
+            "captured_by".to_string(),
+            serde_json::Value::String("CloudBridge".to_string()),
+        );
+    }
+    (status, json)
+}
+
+async fn api_pull(
+    State(state): State<UiState>,
+    Json(req): Json<PullManifestReq>,
+) -> impl IntoResponse {
+    if req.manifest.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "manifest URL or path is required" })),
+        );
+    }
+    let cfg = state.cfg.read().await.clone();
+    let id = Uuid::new_v4().to_string();
+    let progress = ProgressHandle::new();
+    let conc = req.concurrency.unwrap_or(cfg.concurrency).clamp(1, 32);
+    let lan_peer = req.lan_peer.filter(|s| !s.trim().is_empty());
+
+    {
+        state.handles.write().await.insert(id.clone(), progress.clone());
+        state.jobs.write().await.insert(
+            0,
+            TrackedJob {
+                id: id.clone(),
+                kind: "manifest".to_string(),
+                file_name: guess_name_from_url(req.manifest.trim()),
+                category: "archive".to_string(),
+                target: req.manifest.trim().to_string(),
+                mirrors: Vec::new(),
+                save_path: cfg.download_dir.display().to_string(),
+                status: "running".to_string(),
+                progress_pct: 0.0,
+                done_bytes: 0,
+                total_bytes: 0,
+                speed_mbps: 0.0,
+                eta_secs: None,
+                chunks_done: 0,
+                chunks_total: 0,
+                concurrency: conc,
+                auto_tune: false,
+                tuning_note: "Manifest verified pull".to_string(),
+                resumable: true,
+                source: "cloud".to_string(),
+                lan_peer: lan_peer.clone(),
+                expected_sha256: None,
+                sha256: None,
+                hash_status: "none".to_string(),
+                segments: Vec::new(),
+                message: "Fetching manifest…".to_string(),
+                created_at: chrono::Utc::now().to_rfc3339(),
+            },
+        );
+    }
+    persist_jobs(&state).await;
+
+    let id_mon = id.clone();
+    let jobs_mon = state.jobs.clone();
+    let prog_mon = progress.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_millis(250));
+        let mut last_bytes = 0u64;
+        let mut last_time = std::time::Instant::now();
+        loop {
+            tick.tick().await;
+            let dt = last_time.elapsed().as_secs_f64().max(0.05);
+            let done = prog_mon.done_bytes.load(Ordering::Relaxed);
+            let total = prog_mon.total_bytes.load(Ordering::Relaxed);
+            let mbps = (done.saturating_sub(last_bytes) as f64 * 8.0) / (dt * 1_000_000.0);
+            last_bytes = done;
+            last_time = std::time::Instant::now();
+
+            let cd = prog_mon.chunks_done.load(Ordering::Relaxed);
+            let ct = prog_mon.chunks_total.load(Ordering::Relaxed);
+            let fname = prog_mon.file_name.read().map(|s| s.clone()).unwrap_or_default();
+            let segs = prog_mon.segments.read().map(|s| s.clone()).unwrap_or_default();
+
+            let mut list = jobs_mon.write().await;
+            if let Some(j) = list.iter_mut().find(|j| j.id == id_mon) {
+                if j.status != "running" {
+                    break;
+                }
+                if !fname.is_empty() {
+                    j.file_name = fname;
+                    j.category = classify_category(&j.file_name, None);
+                }
+                j.done_bytes = done;
+                j.total_bytes = total;
+                j.speed_mbps = mbps;
+                j.chunks_done = cd;
+                j.chunks_total = ct;
+                j.segments = segs;
+                if total > 0 {
+                    j.progress_pct = ((done as f64 / total as f64) * 100.0).min(100.0);
+                    j.message = format!("{}/{} chunks verified", cd, ct);
+                }
+            } else {
+                break;
+            }
+        }
+    });
+
+    let opts = DownloadOptions {
+        concurrency: conc,
+        auto_tune: false,
+        max_retries: cfg.max_retries,
+        retry_backoff_secs: cfg.retry_backoff_secs,
+        lan_peer_url: lan_peer,
+        output_name: None,
+        mirrors: Vec::new(),
+        headers: RequestHeaders::default(),
+        expected_sha256: None,
+        limiter: Some(state.limiter.clone()),
+    };
+    let manifest_src = req.manifest.trim().to_string();
+    let id_task = id.clone();
+
+    tokio::spawn(async move {
+        let res = pull_manifest(
+            &state.client,
+            &manifest_src,
+            &cfg.download_dir,
+            &state.cache,
+            &opts,
+            Some(progress.clone()),
+        )
+        .await;
+        state.handles.write().await.remove(&id_task);
+        {
+            let mut list = state.jobs.write().await;
+            if let Some(j) = list.iter_mut().find(|j| j.id == id_task) {
+                j.speed_mbps = 0.0;
+                if let Ok(segs) = progress.segments.read() {
+                    j.segments = segs.clone();
+                }
+                match res {
+                    Ok(rep) => {
+                        j.status = "completed".to_string();
+                        j.file_name = rep.file_name;
+                        j.category = classify_category(&j.file_name, None);
+                        j.save_path = rep.output_path;
+                        j.progress_pct = 100.0;
+                        j.done_bytes = rep.total_bytes;
+                        j.total_bytes = rep.total_bytes;
+                        j.chunks_done = rep.chunks_total;
+                        j.chunks_total = rep.chunks_total;
+                        j.sha256 = rep.sha256;
+                        j.hash_status = rep.hash_status;
+                        j.message = format!(
+                            "SHA-256 Verified · cache {}, LAN {}, cloud {}",
+                            rep.chunks_from_cache, rep.chunks_from_lan, rep.chunks_from_cloud
+                        );
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        if msg.contains(PAUSED_SENTINEL) {
+                            j.status = "paused".to_string();
+                            j.message = "Paused — resume anytime".to_string();
+                        } else if msg.contains(CANCELLED_SENTINEL) {
+                            j.status = "cancelled".to_string();
+                            j.message = "Cancelled".to_string();
+                        } else {
+                            j.status = "failed".to_string();
+                            j.message = msg;
+                        }
+                    }
+                }
+            }
+        }
+        persist_jobs(&state).await;
+    });
+
+    (
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({ "ok": true, "id": id })),
+    )
+}
+
+async fn api_job_pause(
+    State(state): State<UiState>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    if let Some(h) = state.handles.read().await.get(&id) {
+        h.paused.store(true, Ordering::Relaxed);
+        return (StatusCode::OK, Json(serde_json::json!({ "ok": true })));
+    }
+    (
+        StatusCode::NOT_FOUND,
+        Json(serde_json::json!({ "ok": false, "error": "job not active" })),
+    )
+}
+
+async fn api_job_resume(
+    State(state): State<UiState>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    let maybe_job = {
+        let list = state.jobs.read().await;
+        list.iter().find(|j| j.id == id).cloned()
+    };
+    let Some(job) = maybe_job else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "ok": false, "error": "job not found" })),
+        );
+    };
+    if job.status == "running" {
+        return (StatusCode::OK, Json(serde_json::json!({ "ok": true })));
+    }
+    if job.kind == "direct" {
+        let headers = state
+            .session_headers
+            .read()
+            .await
+            .get(&job.id)
+            .cloned()
+            .unwrap_or_default();
+        spawn_direct_job(
+            state,
+            job.id,
+            job.target,
+            Some(job.file_name),
+            job.concurrency.clamp(1, 32),
+            job.auto_tune,
+            job.mirrors,
+            job.expected_sha256,
+            headers,
+            job.source,
+        )
+        .await;
+        return (StatusCode::ACCEPTED, Json(serde_json::json!({ "ok": true })));
+    }
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({ "ok": false, "error": "Re-trigger manifest pull to resume" })),
+    )
+}
+
+async fn api_job_verify(
+    State(state): State<UiState>,
+    Path(id): Path<String>,
+    Json(req): Json<VerifyReq>,
+) -> impl IntoResponse {
+    let save_path = {
+        let list = state.jobs.read().await;
+        list.iter().find(|j| j.id == id).map(|j| j.save_path.clone())
+    };
+    let Some(sp) = save_path else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "ok": false, "error": "job not found" })),
+        );
+    };
+    let path = PathBuf::from(&sp);
+    if !path.is_file() {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "ok": false, "error": "file not found on disk" })),
+        );
+    }
+    let Ok((actual, _)) = sha256_file(&path) else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": "failed reading file" })),
+        );
+    };
+    let status = if let Some(exp) = req
+        .expected_sha256
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if actual.eq_ignore_ascii_case(exp) {
+            "verified"
+        } else {
+            "mismatch"
+        }
+    } else {
+        "computed"
+    };
+    {
+        let mut list = state.jobs.write().await;
+        if let Some(j) = list.iter_mut().find(|j| j.id == id) {
+            j.sha256 = Some(actual.clone());
+            j.hash_status = status.to_string();
+            if let Some(exp) = req.expected_sha256 {
+                if !exp.trim().is_empty() {
+                    j.expected_sha256 = Some(exp.trim().to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    persist_jobs(&state).await;
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "ok": true, "sha256": actual, "hash_status": status })),
+    )
+}
+
+async fn api_job_delete(
+    State(state): State<UiState>,
+    Path(id): Path<String>,
+    Query(q): Query<DeleteJobQuery>,
+) -> impl IntoResponse {
+    if let Some(h) = state.handles.read().await.get(&id) {
+        h.cancelled.store(true, Ordering::Relaxed);
+    }
+    let removed_path = {
+        let mut jobs = state.jobs.write().await;
+        let path = jobs.iter().find(|j| j.id == id).map(|j| j.save_path.clone());
+        jobs.retain(|j| j.id != id);
+        path
+    };
+    let mut deleted_file = false;
+    if q.delete_file {
+        if let Some(sp) = removed_path {
+            let p = PathBuf::from(&sp);
+            if p.is_file() && std::fs::remove_file(&p).is_ok() {
+                deleted_file = true;
+            }
+            let part = PathBuf::from(format!("{}.part", sp));
+            let st = PathBuf::from(format!("{}.cbstate.json", sp));
+            let _ = std::fs::remove_file(part);
+            let _ = std::fs::remove_file(st);
+        }
+    }
+    state.session_headers.write().await.remove(&id);
+    persist_jobs(&state).await;
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "ok": true, "deleted_file": deleted_file })),
+    )
+}
+
+async fn api_jobs_clear_completed(
+    State(state): State<UiState>,
+    body: Option<Json<ClearCompletedReq>>,
+) -> impl IntoResponse {
+    let delete_files = body.map(|b| b.delete_files).unwrap_or(false);
+    let (removed, files_to_delete) = {
+        let mut jobs = state.jobs.write().await;
+        let before = jobs.len();
+        let paths: Vec<String> = if delete_files {
+            jobs.iter()
+                .filter(|j| j.status == "completed" || j.status == "cancelled")
+                .map(|j| j.save_path.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        jobs.retain(|j| j.status != "completed" && j.status != "cancelled");
+        (before.saturating_sub(jobs.len()), paths)
+    };
+    let mut deleted_files = 0usize;
+    for sp in files_to_delete {
+        let p = PathBuf::from(&sp);
+        if p.is_file() && std::fs::remove_file(&p).is_ok() {
+            deleted_files += 1;
+        }
+    }
+    persist_jobs(&state).await;
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "ok": true, "removed": removed, "deleted_files": deleted_files })),
+    )
+}
+
+async fn api_job_open_folder(
+    State(state): State<UiState>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    let dl_dir = state.cfg.read().await.download_dir.clone();
+    let save_path = {
+        let list = state.jobs.read().await;
+        list.iter().find(|j| j.id == id).map(|j| j.save_path.clone())
+    };
+    let target = save_path.unwrap_or_else(|| dl_dir.display().to_string());
+    let p = PathBuf::from(&target);
+    #[cfg(target_os = "windows")]
+    {
+        if p.is_file() {
+            let _ = std::process::Command::new("explorer")
+                .arg(format!("/select,{}", p.display()))
+                .spawn();
+        } else {
+            let _ = std::process::Command::new("explorer")
+                .arg(dl_dir.display().to_string())
+                .spawn();
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = open::that(&dl_dir);
+    }
+    (StatusCode::OK, Json(serde_json::json!({ "ok": true })))
+}
+
+async fn api_open_downloads(State(state): State<UiState>) -> impl IntoResponse {
+    let dl_dir = state.cfg.read().await.download_dir.clone();
+    let _ = std::fs::create_dir_all(&dl_dir);
+    let _ = open::that(&dl_dir);
+    (StatusCode::OK, Json(serde_json::json!({ "ok": true })))
+}
+
+async fn api_cloud_submit(
+    State(state): State<UiState>,
+    Json(req): Json<CloudSubmitReq>,
+) -> impl IntoResponse {
+    let cfg = state.cfg.read().await.clone();
+    let job = CloudJobRequest {
+        source_url: req.source_url,
+        output_name: req.output_name.filter(|s| !s.trim().is_empty()),
+        chunk_size_mb: req.chunk_size_mb.unwrap_or(16),
+        zstd_level: req.zstd_level.unwrap_or(6),
+        extract_subpath: req.extract_subpath.filter(|s| !s.trim().is_empty()),
+    };
+    match submit_github_job(&state.client, &cfg, &job).await {
+        Ok(url) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "ok": true, "actions_url": url })),
+        ),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        ),
+    }
+}
+
+async fn api_cloud_jobs(State(state): State<UiState>) -> Json<serde_json::Value> {
+    let cfg = state.cfg.read().await.clone();
+    let runs = list_github_runs(&state.client, &cfg).await.ok();
+    let releases = list_github_releases(&state.client, &cfg).await.ok();
+    Json(serde_json::json!({
+        "runs": runs.unwrap_or_default(),
+        "releases": releases.unwrap_or_default(),
+    }))
+}

@@ -1,0 +1,47 @@
+# CloudBridge Configuration Example
+# Copy to config.toml or run `cloudbridge init` to generate one automatically.
+
+# Where completed files are saved by default
+download_dir = "downloads"
+
+# Content-addressed local chunk cache for deduplication & resume
+cache_dir = "cache"
+
+# Number of parallel chunk/range connections
+concurrency = 6
+
+# Max retries per chunk when temporary Wi-Fi drops
+max_retries = 20
+
+# Wait seconds before retrying after a dropped connection
+retry_backoff_secs = 2
+
+# Optional GitHub Actions free cloud worker settings
+[github]
+# e.g. "your-username/cloudbridge"
+repo = ""
+workflow = "cloud-fetch.yml"
+ref_name = "main"
+# Recommended: set GITHUB_TOKEN environment variable instead of storing here
+token = ""
+
+# Cloud endpoints to benchmark when picking the fastest free server
+[[endpoints]]
+name = "Cloudflare Speed Test"
+url = "https://speed.cloudflare.com/__down?bytes=1048576"
+
+[[endpoints]]
+name = "GitHub CDN"
+url = "https://github.com/robots.txt"
+
+[[endpoints]]
+name = "JsDelivr CDN"
+url = "https://cdn.jsdelivr.net/npm/jquery@3.7.1/dist/jquery.min.js"
+
+# Add your own Oracle Cloud Always Free VPS, Cloudflare R2 public URL, or LAN mirror:
+# [[endpoints]]
+# name = "My Oracle Free VPS"
+# url = "https://your-vps.example.com/health"
+# [[endpoints]]
+# name = "Local Phone/PC Wi-Fi Share"
+# url = "http://192.168.1.50:9000/health"

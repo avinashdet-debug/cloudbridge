@@ -1,0 +1,37 @@
+{
+  "manifest_version": 3,
+  "name": "CloudBridge Downloader",
+  "version": "0.4.0",
+  "description": "Session-aware download capture (Referer/Cookie/UA), large-file & media detector badge, and fast multi-thread CloudBridge routing.",
+  "permissions": [
+    "downloads",
+    "contextMenus",
+    "storage",
+    "notifications",
+    "cookies",
+    "tabs",
+    "webRequest"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:8787/*",
+    "http://localhost:8787/*",
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "CloudBridge Downloader",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

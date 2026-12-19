@@ -1,0 +1,200 @@
+const API_BASE = "http://127.0.0.1:8787";
+const MIN_SNIFF_BYTES = 2 * 1024 * 1024; // 2 MB threshold for badge detection
+const detectedByTab = new Map(); // tabId -> [{ url, name, size, type, referer }]
+
+chrome.runtime.onInstalled.addListener(() => {
+  chrome.storage.local.get({ autoCapture: true }, (data) => {
+    if (data.autoCapture === undefined) {
+      chrome.storage.local.set({ autoCapture: true });
+    }
+  });
+
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({
+      id: "cloudbridge-download",
+      title: "Download with CloudBridge (Fast)",
+      contexts: ["link", "image", "video", "audio"],
+    });
+  });
+});
+
+function isCapturableUrl(url) {
+  if (!url) return false;
+  return url.startsWith("http://") || url.startsWith("https://");
+}
+
+function filenameFromPath(fullPath) {
+  if (!fullPath) return null;
+  const parts = fullPath.split(/[\\/]/);
+  const last = parts[parts.length - 1];
+  return last && last.trim() ? last.trim() : null;
+}
+
+function guessName(url) {
+  try {
+    const u = new URL(url);
+    const last = u.pathname.split("/").pop();
+    return last && last.includes(".") ? decodeURIComponent(last) : u.hostname;
+  } catch {
+    return "file";
+  }
+}
+
+async function gatherSessionHeaders(url, refererHint) {
+  const headers = {
+    user_agent: self.navigator?.userAgent || null,
+    referer: refererHint || null,
+    cookie: null,
+  };
+  try {
+    const cookies = await chrome.cookies.getAll({ url });
+    if (cookies && cookies.length) {
+      headers.cookie = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+    }
+  } catch {
+    // Gracefully skip if cookies API is unavailable for this URL.
+  }
+  return headers;
+}
+
+async function sendToCloudBridge(url, outputName, refererHint) {
+  const headers = await gatherSessionHeaders(url, refererHint);
+  const res = await fetch(`${API_BASE}/api/extension/add`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      url,
+      output_name: outputName || null,
+      auto_tune: true,
+      concurrency: 16,
+      headers,
+      source: "chrome",
+    }),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return await res.json();
+}
+
+function notify(title, message) {
+  chrome.notifications.create({
+    type: "basic",
+    iconUrl: "icons/icon128.png",
+    title,
+    message,
+  });
+}
+
+function updateBadge(tabId) {
+  const list = detectedByTab.get(tabId) || [];
+  const text = list.length ? String(Math.min(list.length, 99)) : "";
+  chrome.action.setBadgeText({ tabId, text }).catch(() => {});
+  if (text) {
+    chrome.action.setBadgeBackgroundColor({ tabId, color: "#0ea5e9" }).catch(() => {});
+  }
+}
+
+// Read-only header sniffer for downloadable media/archives/large files (>= 2 MB)
+chrome.webRequest.onHeadersReceived.addListener(
+  (details) => {
+    if (details.tabId < 0 || !isCapturableUrl(details.url)) return;
+    if (details.url.startsWith(API_BASE)) return;
+    const headers = details.responseHeaders || [];
+    let ct = "";
+    let len = 0;
+    let disp = "";
+    for (const h of headers) {
+      const k = (h.name || "").toLowerCase();
+      if (k === "content-type") ct = (h.value || "").toLowerCase();
+      else if (k === "content-length") len = parseInt(h.value || "0", 10) || 0;
+      else if (k === "content-disposition") disp = (h.value || "").toLowerCase();
+    }
+    const isMedia = ct.startsWith("video/") || ct.startsWith("audio/");
+    const isDownload =
+      disp.includes("attachment") ||
+      ct.includes("application/octet-stream") ||
+      ct.includes("application/zip") ||
+      ct.includes("application/x-7z") ||
+      ct.includes("application/x-rar") ||
+      ct.includes("application/pdf");
+
+    if ((isMedia && len >= 512 * 1024) || (isDownload && len >= MIN_SNIFF_BYTES)) {
+      const list = detectedByTab.get(details.tabId) || [];
+      if (!list.some((x) => x.url === details.url)) {
+        list.unshift({
+          url: details.url,
+          name: guessName(details.url),
+          size: len,
+          type: isMedia ? "media" : "file",
+          referer: details.initiator || null,
+        });
+        if (list.length > 8) list.pop();
+        detectedByTab.set(details.tabId, list);
+        updateBadge(details.tabId);
+      }
+    }
+  },
+  { urls: ["<all_urls>"] },
+  ["responseHeaders"]
+);
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  detectedByTab.delete(tabId);
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (changeInfo.status === "loading") {
+    detectedByTab.delete(tabId);
+    updateBadge(tabId);
+  }
+});
+
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (msg && msg.type === "GET_DETECTED") {
+    sendResponse({ items: detectedByTab.get(msg.tabId) || [] });
+    return true;
+  }
+  if (msg && msg.type === "SEND_URL") {
+    sendToCloudBridge(msg.url, msg.name || null, msg.referer || null)
+      .then((res) => sendResponse({ ok: true, res }))
+      .catch((err) => sendResponse({ ok: false, error: err.message }));
+    return true;
+  }
+});
+
+// Right-click menu handler with session headers
+chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  if (info.menuItemId !== "cloudbridge-download") return;
+  const url = info.linkUrl || info.srcUrl;
+  if (!isCapturableUrl(url)) return;
+  try {
+    await sendToCloudBridge(url, null, info.pageUrl || tab?.url || null);
+    notify("Sent to CloudBridge", "Accelerating with adaptive auto-tuning.");
+  } catch {
+    notify("CloudBridge Offline", "Start cloudbridge.exe first, then try again.");
+  }
+});
+
+// Intercept browser downloads automatically with session headers when enabled
+chrome.downloads.onCreated.addListener((item) => {
+  const url = item.finalUrl || item.url;
+  if (!isCapturableUrl(url)) return;
+
+  chrome.storage.local.get({ autoCapture: true }, async (data) => {
+    if (!data.autoCapture) return;
+    try {
+      const name = filenameFromPath(item.filename);
+      const out = await sendToCloudBridge(url, name, item.referrer || null);
+      if (out && out.ok) {
+        chrome.downloads.cancel(item.id, () => {
+          chrome.downloads.erase({ id: item.id });
+        });
+        notify(
+          "Captured by CloudBridge",
+          name ? `Downloading ${name} fast!` : "Downloading with adaptive acceleration!"
+        );
+      }
+    } catch {
+      // CloudBridge isn't running — let Chrome download normally.
+    }
+  });
+});

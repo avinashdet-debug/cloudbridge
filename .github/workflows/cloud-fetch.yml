@@ -1,0 +1,167 @@
+name: CloudBridge Free Cloud Fetch
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_url:
+        description: "Direct HTTP/HTTPS URL to fetch on the cloud runner"
+        required: true
+        type: string
+      output_name:
+        description: "Optional output filename (leave blank to auto-detect)"
+        required: false
+        type: string
+        default: ""
+      chunk_size_mb:
+        description: "Chunk size in MB (default 16)"
+        required: false
+        type: string
+        default: "16"
+      zstd_level:
+        description: "Zstd compression level 1-19 (default 6)"
+        required: false
+        type: string
+        default: "6"
+      extract_subpath:
+        description: "Optional path inside a .zip/.tar archive to keep (saves bandwidth)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  fetch-and-pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Install zstd and unzip
+        run: sudo apt-get update && sudo apt-get install -y zstd unzip
+
+      - name: Fetch, optionally filter, compress & chunk
+        id: pack
+        env:
+          SOURCE_URL: ${{ inputs.source_url }}
+          OUTPUT_NAME: ${{ inputs.output_name }}
+          CHUNK_SIZE_MB: ${{ inputs.chunk_size_mb }}
+          ZSTD_LEVEL: ${{ inputs.zstd_level }}
+          EXTRACT_SUBPATH: ${{ inputs.extract_subpath }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG="cb-$(date -u +%Y%m%d-%H%M%S)"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+          mkdir -p /tmp/cb_work /tmp/cb_out
+          cd /tmp/cb_work
+
+          RAW_NAME="$OUTPUT_NAME"
+          if [ -z "$RAW_NAME" ]; then
+            RAW_NAME="$(basename "${SOURCE_URL%%\?*}")"
+          fi
+          if [ -z "$RAW_NAME" ] || [ "$RAW_NAME" = "/" ]; then
+            RAW_NAME="download.bin"
+          fi
+          # Sanitize filename
+          SAFE_NAME="$(echo "$RAW_NAME" | tr -c 'A-Za-z0-9._-' '_')"
+
+          echo "Fetching $SOURCE_URL -> $SAFE_NAME"
+          curl -fL --retry 5 --retry-delay 2 -o "$SAFE_NAME" "$SOURCE_URL"
+
+          TARGET_FILE="/tmp/cb_work/$SAFE_NAME"
+
+          if [ -n "$EXTRACT_SUBPATH" ]; then
+            mkdir -p /tmp/cb_extract
+            case "$SAFE_NAME" in
+              *.zip)
+                unzip -o "$TARGET_FILE" "${EXTRACT_SUBPATH}*" -d /tmp/cb_extract
+                ;;
+              *.tar|*.tar.gz|*.tgz|*.tar.xz|*.tar.zst)
+                tar -xf "$TARGET_FILE" -C /tmp/cb_extract "$EXTRACT_SUBPATH"
+                ;;
+              *)
+                echo "extract_subpath ignored: not a recognized archive"
+                cp "$TARGET_FILE" /tmp/cb_extract/
+                ;;
+            esac
+            FILTERED_TAR="/tmp/cb_work/${SAFE_NAME}.filtered.tar"
+            tar -cf "$FILTERED_TAR" -C /tmp/cb_extract .
+            TARGET_FILE="$FILTERED_TAR"
+            SAFE_NAME="${SAFE_NAME}.filtered.tar"
+          fi
+
+          ZST_FILE="/tmp/cb_work/${SAFE_NAME}.zst"
+          zstd -"$ZSTD_LEVEL" -T0 -f "$TARGET_FILE" -o "$ZST_FILE"
+
+          python3 - "$TARGET_FILE" "$ZST_FILE" "$SAFE_NAME" "$CHUNK_SIZE_MB" "$TAG" "$GH_REPO" "$SOURCE_URL" << 'PY'
+          import datetime, hashlib, json, os, sys
+
+          orig_path, zst_path, file_name, chunk_mb_s, tag, repo, src_url = sys.argv[1:]
+          chunk_size = max(1, int(chunk_mb_s)) * 1024 * 1024
+          out_dir = "/tmp/cb_out"
+
+          def sha256_file(path):
+              h = hashlib.sha256()
+              size = 0
+              with open(path, "rb") as f:
+                  while True:
+                      buf = f.read(1024 * 1024)
+                      if not buf:
+                          break
+                      h.update(buf)
+                      size += len(buf)
+              return h.hexdigest(), size
+
+          orig_hash, orig_size = sha256_file(orig_path)
+          chunks = []
+          packed_size = 0
+          idx = 0
+
+          with open(zst_path, "rb") as f:
+              while True:
+                  data = f.read(chunk_size)
+                  if not data:
+                      break
+                  ch = hashlib.sha256(data).hexdigest()
+                  cname = f"{file_name}.part{idx:04d}.cbchunk"
+                  with open(os.path.join(out_dir, cname), "wb") as out:
+                      out.write(data)
+                  chunks.append({
+                      "index": idx,
+                      "file_name": cname,
+                      "sha256": ch,
+                      "size": len(data),
+                  })
+                  packed_size += len(data)
+                  idx += 1
+
+          manifest = {
+              "version": 1,
+              "file_name": file_name,
+              "original_size": orig_size,
+              "original_sha256": orig_hash,
+              "packed_size": packed_size,
+              "compression": "zstd",
+              "chunk_size": chunk_size,
+              "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+              "source_url": src_url,
+              "base_url": f"https://github.com/{repo}/releases/download/{tag}",
+              "chunks": chunks,
+          }
+
+          mpath = os.path.join(out_dir, f"{file_name}.manifest.json")
+          with open(mpath, "w", encoding="utf-8") as mf:
+              json.dump(manifest, mf, indent=2)
+
+          print(f"Packed {orig_size} -> {packed_size} bytes across {len(chunks)} chunks")
+          PY
+
+      - name: Publish Release with chunks & manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.pack.outputs.tag }}
+        run: |
+          gh release create "$TAG" /tmp/cb_out/* \
+            --title "CloudBridge $TAG" \
+            --notes "Compressed chunk bundle generated by CloudBridge free cloud worker. Pull locally with: cloudbridge pull <manifest_url>"

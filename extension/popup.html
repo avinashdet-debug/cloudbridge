@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>CloudBridge</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    width: 340px; margin: 0; padding: 14px;
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    background: #080d18; color: #f1f5f9; font-size: 12.5px;
+  }
+  .head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 11px; }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14px; }
+  .logo {
+    width: 26px; height: 26px; border-radius: 7px;
+    background: linear-gradient(135deg, #38bdf8, #6366f1);
+    display: grid; place-items: center;
+  }
+  .pill {
+    font-size: 10.5px; font-weight: 600; padding: 3px 8px; border-radius: 99px;
+    background: rgba(251,113,133,0.15); color: #fb7185;
+  }
+  .pill.on { background: rgba(52,211,153,0.15); color: #34d399; }
+  .card {
+    background: #101828; border: 1px solid rgba(148,163,184,0.16);
+    border-radius: 10px; padding: 10px; margin-bottom: 9px;
+  }
+  .toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .muted { color: #94a3b8; font-size: 11px; }
+  input[type="url"] {
+    width: 100%; padding: 8px 9px; border-radius: 7px;
+    border: 1px solid rgba(148,163,184,0.2); background: #070b14; color: #f1f5f9;
+    font-size: 12px; outline: none; margin-top: 6px;
+  }
+  input[type="url"]:focus { border-color: #38bdf8; }
+  .btn {
+    width: 100%; margin-top: 8px; padding: 8px; border: 0; border-radius: 8px;
+    background: linear-gradient(135deg, #38bdf8, #3b82f6); color: #04121f;
+    font-weight: 700; font-size: 12px; cursor: pointer;
+  }
+  .btn.mini { width: auto; margin-top: 0; padding: 4px 8px; font-size: 11px; }
+  .btn.secondary {
+    background: #1e293b; color: #f1f5f9; border: 1px solid rgba(148,163,184,0.2);
+  }
+  .job { padding: 6px 0; border-bottom: 1px solid rgba(148,163,184,0.1); }
+  .job:last-child { border-bottom: 0; }
+  .job-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .job-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 215px; }
+  .bar { height: 4px; background: #070b14; border-radius: 99px; overflow: hidden; margin-top: 4px; }
+  .bar > div { height: 100%; background: linear-gradient(90deg, #38bdf8, #34d399); }
+  #msg { font-size: 11px; color: #38bdf8; margin-top: 6px; min-height: 14px; }
+</style>
+</head>
+<body>
+  <div class="head">
+    <div class="brand">
+      <div class="logo">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#04121f" stroke-width="2.6"><path d="M12 3v12m0 0-5-5m5 5 5-5"/><path d="M5 19h14"/></svg>
+      </div>
+      CloudBridge
+    </div>
+    <span class="pill" id="statusPill">Offline</span>
+  </div>
+
+  <div class="card">
+    <div class="toggle-row">
+      <div>
+        <div style="font-weight:600">Session-aware auto-capture</div>
+        <div class="muted">Forwards cookies &amp; Referer locally</div>
+      </div>
+      <input type="checkbox" id="captureToggle" />
+    </div>
+  </div>
+
+  <div class="card" id="detectedCard" style="display:none">
+    <div style="font-weight:600;margin-bottom:4px;color:#38bdf8">Detected on This Page</div>
+    <div id="detectedList"></div>
+  </div>
+
+  <div class="card">
+    <div style="font-weight:600">Quick Download</div>
+    <input type="url" id="quickUrl" placeholder="https://example.com/file.zip" />
+    <button class="btn" id="dlBtn">Download Fast (Auto-Tune)</button>
+    <div id="msg"></div>
+  </div>
+
+  <div class="card">
+    <div style="font-weight:600;margin-bottom:4px">Recent Transfers</div>
+    <div id="jobsList" class="muted">No active transfers.</div>
+  </div>
+
+  <button class="btn secondary" id="openDash">Open Full Dashboard</button>
+
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,1392 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>CloudBridge — Next-Gen Download Manager</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%2338bdf8'/%3E%3Cstop offset='1' stop-color='%236366f1'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='url(%23g)'/%3E%3Cpath d='M16 7v12m0 0-5-5m5 5 5-5M8 24h16' fill='none' stroke='%2304121f' stroke-width='2.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #070b14;
+    --bg-elev: #0c1220;
+    --panel: rgba(16, 24, 40, 0.88);
+    --panel-solid: #101828;
+    --hover: rgba(56, 189, 248, 0.08);
+    --border: rgba(148, 163, 184, 0.14);
+    --border-strong: rgba(56, 189, 248, 0.35);
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --dim: #64748b;
+    --cyan: #38bdf8;
+    --indigo: #818cf8;
+    --emerald: #34d399;
+    --amber: #fbbf24;
+    --rose: #fb7185;
+    --radius: 12px;
+    --shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+    background:
+      radial-gradient(900px 420px at 18% -10%, rgba(56, 189, 248, 0.14), transparent 60%),
+      radial-gradient(760px 380px at 88% 0%, rgba(129, 140, 248, 0.12), transparent 62%),
+      var(--bg);
+    color: var(--text);
+    display: flex;
+    overflow: hidden;
+    font-size: 13.5px;
+    line-height: 1.4;
+  }
+
+  /* Scrollbars */
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: rgba(148,163,184,0.2); border-radius: 99px; }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(148,163,184,0.35); }
+
+  /* Sidebar */
+  aside {
+    width: 236px;
+    min-width: 236px;
+    background: rgba(9, 14, 26, 0.92);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    padding: 16px 12px;
+    gap: 14px;
+    backdrop-filter: blur(14px);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 4px 8px 10px;
+    border-bottom: 1px solid var(--border);
+  }
+  .brand-logo {
+    width: 34px; height: 34px; border-radius: 10px;
+    background: linear-gradient(135deg, #38bdf8, #6366f1);
+    display: grid; place-items: center;
+    box-shadow: 0 6px 20px rgba(56, 189, 248, 0.35);
+    flex-shrink: 0;
+  }
+  .brand-title { font-weight: 700; font-size: 15px; letter-spacing: 0.2px; }
+  .brand-sub { font-size: 11px; color: var(--cyan); font-weight: 500; }
+
+  .nav-group { display: flex; flex-direction: column; gap: 2px; }
+  .nav-label {
+    font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.08em;
+    color: var(--dim); padding: 4px 10px; font-weight: 600;
+  }
+  .nav-item {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 10px; border-radius: 9px; color: var(--muted);
+    cursor: pointer; border: 1px solid transparent; transition: all .15s ease;
+    background: transparent; width: 100%; text-align: left; font: inherit;
+  }
+  .nav-item:hover { background: var(--hover); color: var(--text); }
+  .nav-item.active {
+    background: linear-gradient(90deg, rgba(56,189,248,0.16), rgba(99,102,241,0.08));
+    border-color: rgba(56,189,248,0.28);
+    color: #fff; font-weight: 600;
+  }
+  .nav-left { display: flex; align-items: center; gap: 9px; }
+  .nav-left svg { width: 15px; height: 15px; opacity: 0.9; }
+  .badge {
+    font-size: 11px; padding: 1px 7px; border-radius: 99px;
+    background: rgba(148,163,184,0.14); color: var(--muted); font-variant-numeric: tabular-nums;
+  }
+  .nav-item.active .badge { background: rgba(56,189,248,0.24); color: #e0f2fe; }
+
+  .aside-footer {
+    margin-top: auto;
+    display: flex; flex-direction: column; gap: 8px;
+    padding-top: 10px; border-top: 1px solid var(--border);
+  }
+  .ext-card {
+    background: linear-gradient(135deg, rgba(56,189,248,0.12), rgba(129,140,248,0.1));
+    border: 1px solid rgba(56,189,248,0.25);
+    border-radius: 10px; padding: 10px; cursor: pointer;
+    transition: transform .15s ease, border-color .15s ease;
+  }
+  .ext-card:hover { transform: translateY(-1px); border-color: var(--cyan); }
+  .ext-card-title { font-weight: 600; font-size: 12.5px; display: flex; align-items: center; gap: 6px; }
+  .ext-card-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .cache-mini { font-size: 11px; color: var(--dim); padding: 0 4px; display: flex; justify-content: space-between; }
+
+  /* Main layout */
+  main {
+    flex: 1; display: flex; flex-direction: column; min-width: 0; overflow: hidden;
+  }
+
+  /* Toolbar */
+  .toolbar {
+    display: flex; align-items: center; gap: 10px;
+    padding: 14px 20px;
+    border-bottom: 1px solid var(--border);
+    background: rgba(10, 15, 28, 0.72);
+    backdrop-filter: blur(12px);
+    flex-wrap: wrap;
+  }
+  .quick-bar {
+    flex: 1; min-width: 260px; display: flex; align-items: center; gap: 8px;
+    background: #080d18; border: 1px solid var(--border);
+    border-radius: 10px; padding: 4px 5px 4px 12px;
+    transition: border-color .15s ease, box-shadow .15s ease;
+  }
+  .quick-bar:focus-within {
+    border-color: var(--cyan);
+    box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.14);
+  }
+  .quick-bar input {
+    flex: 1; background: transparent; border: 0; outline: none;
+    color: var(--text); font-size: 13px; padding: 6px 2px; min-width: 120px;
+  }
+  .quick-bar input::placeholder { color: var(--dim); }
+
+  .btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 8px 13px; border-radius: 9px; border: 1px solid var(--border);
+    background: rgba(30, 41, 59, 0.65); color: var(--text);
+    font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer;
+    transition: all .15s ease; white-space: nowrap;
+  }
+  .btn:hover { background: rgba(51, 65, 85, 0.8); border-color: rgba(148,163,184,0.3); }
+  .btn:active { transform: translateY(1px); }
+  .btn svg { width: 14px; height: 14px; }
+  .btn-primary {
+    background: linear-gradient(135deg, #38bdf8, #3b82f6);
+    border-color: transparent; color: #03101d;
+    box-shadow: 0 4px 16px rgba(56, 189, 248, 0.3);
+  }
+  .btn-primary:hover { filter: brightness(1.08); background: linear-gradient(135deg, #38bdf8, #3b82f6); }
+  .btn-icon { padding: 6px 8px; }
+  .btn-danger:hover { border-color: rgba(251,113,133,0.45); color: var(--rose); background: rgba(251,113,133,0.12); }
+
+  .net-pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 6px 11px; border-radius: 99px; font-size: 11.5px; font-weight: 600;
+    background: rgba(52, 211, 153, 0.12); color: var(--emerald);
+    border: 1px solid rgba(52, 211, 153, 0.25);
+  }
+  .net-pill.offline {
+    background: rgba(251, 191, 36, 0.12); color: var(--amber);
+    border-color: rgba(251, 191, 36, 0.3);
+  }
+  .dot {
+    width: 7px; height: 7px; border-radius: 50%; background: currentColor;
+    box-shadow: 0 0 8px currentColor;
+  }
+
+  /* Content */
+  .content {
+    flex: 1; display: flex; flex-direction: column; overflow: hidden;
+    padding: 16px 20px 14px; gap: 14px;
+  }
+
+  /* KPI Strip */
+  .kpi-row {
+    display: grid; grid-template-columns: 1.55fr 1fr 1fr 1.1fr; gap: 12px;
+  }
+  .kpi {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 12px 14px;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    min-height: 76px;
+  }
+  .kpi-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 600; }
+  .kpi-val { font-size: 21px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+  .kpi-sub { font-size: 11px; color: var(--dim); margin-top: 1px; }
+  .spark-wrap { width: 140px; height: 46px; flex-shrink: 0; }
+  #speedCanvas { width: 100%; height: 100%; display: block; }
+
+  /* Table card */
+  .table-card {
+    flex: 1; min-height: 180px;
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: var(--radius); display: flex; flex-direction: column; overflow: hidden;
+  }
+  .table-head-bar {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 10px 14px; border-bottom: 1px solid var(--border);
+  }
+  .table-title { font-weight: 600; font-size: 13px; display: flex; align-items: center; gap: 8px; }
+  .table-scroll { flex: 1; overflow: auto; }
+  table { width: 100%; border-collapse: collapse; }
+  thead th {
+    position: sticky; top: 0; z-index: 2;
+    background: #0d1526; color: var(--dim); font-size: 11px; font-weight: 600;
+    text-transform: uppercase; letter-spacing: 0.06em;
+    padding: 9px 12px; text-align: left; border-bottom: 1px solid var(--border);
+  }
+  tbody tr {
+    border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+    cursor: pointer; transition: background .12s ease;
+  }
+  tbody tr:hover { background: var(--hover); }
+  tbody tr.selected { background: rgba(56, 189, 248, 0.11); }
+  tbody td { padding: 11px 12px; vertical-align: middle; font-variant-numeric: tabular-nums; }
+
+  .file-cell { display: flex; align-items: center; gap: 11px; min-width: 240px; }
+  .cat-icon {
+    width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center;
+    flex-shrink: 0; border: 1px solid var(--border);
+  }
+  .cat-icon svg { width: 17px; height: 17px; }
+  .cat-media { background: rgba(129,140,248,0.14); color: var(--indigo); }
+  .cat-archive { background: rgba(251,191,36,0.13); color: var(--amber); }
+  .cat-program { background: rgba(56,189,248,0.14); color: var(--cyan); }
+  .cat-document { background: rgba(52,211,153,0.13); color: var(--emerald); }
+  .cat-other { background: rgba(148,163,184,0.12); color: var(--muted); }
+  .file-name { font-weight: 600; color: var(--text); max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .file-meta { font-size: 11px; color: var(--dim); display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+  .src-pill {
+    font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 5px;
+    background: rgba(56,189,248,0.15); color: var(--cyan); text-transform: uppercase;
+  }
+  .src-pill.chrome { background: rgba(52,211,153,0.16); color: var(--emerald); }
+  .src-pill.cloud { background: rgba(129,140,248,0.16); color: var(--indigo); }
+
+  .prog-wrap { min-width: 170px; }
+  .prog-track {
+    height: 7px; background: rgba(15, 23, 42, 0.9); border-radius: 99px; overflow: hidden;
+    border: 1px solid rgba(148, 163, 184, 0.12);
+  }
+  .prog-fill {
+    height: 100%; border-radius: 99px;
+    background: linear-gradient(90deg, #38bdf8, #818cf8);
+    transition: width .22s ease;
+  }
+  .prog-fill.done { background: linear-gradient(90deg, #10b981, #34d399); }
+  .prog-fill.paused { background: var(--amber); }
+  .prog-fill.failed { background: var(--rose); }
+  .prog-text { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-top: 4px; }
+
+  .status-pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 9px; border-radius: 99px; font-size: 11px; font-weight: 600;
+    text-transform: capitalize;
+  }
+  .st-running { background: rgba(56,189,248,0.15); color: var(--cyan); }
+  .st-completed { background: rgba(52,211,153,0.15); color: var(--emerald); }
+  .st-paused { background: rgba(251,191,36,0.15); color: var(--amber); }
+  .st-failed, .st-cancelled { background: rgba(251,113,133,0.15); color: var(--rose); }
+
+  .actions { display: flex; gap: 5px; justify-content: flex-end; }
+
+  /* Empty state */
+  .empty {
+    padding: 46px 20px; text-align: center; display: flex; flex-direction: column;
+    align-items: center; gap: 10px;
+  }
+  .empty-icon {
+    width: 54px; height: 54px; border-radius: 16px;
+    background: linear-gradient(135deg, rgba(56,189,248,0.16), rgba(129,140,248,0.14));
+    border: 1px solid rgba(56,189,248,0.28);
+    display: grid; place-items: center; color: var(--cyan);
+  }
+  .empty h3 { margin: 2px 0 0; font-size: 16px; }
+  .empty p { margin: 0; color: var(--muted); max-width: 440px; font-size: 13px; }
+  .empty-actions { display: flex; gap: 10px; margin-top: 8px; flex-wrap: wrap; justify-content: center; }
+
+  /* Inspector drawer (IDM signature segment map) */
+  .inspector {
+    background: rgba(12, 18, 32, 0.96);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    padding: 13px 16px;
+    box-shadow: var(--shadow);
+  }
+  .inspector.hidden { display: none; }
+  .insp-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; flex-wrap: wrap;
+  }
+  .insp-title { font-weight: 700; font-size: 13.5px; display: flex; align-items: center; gap: 8px; }
+  .seg-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(74px, 1fr)); gap: 6px;
+    margin-top: 8px;
+  }
+  .seg {
+    height: 22px; border-radius: 6px; position: relative; overflow: hidden;
+    background: rgba(15, 23, 42, 0.95); border: 1px solid rgba(148,163,184,0.16);
+    display: grid; place-items: center; font-size: 10px; font-weight: 600; color: var(--muted);
+  }
+  .seg-fill {
+    position: absolute; inset: 0 auto 0 0; width: 0%;
+    transition: width .2s ease;
+  }
+  .seg.active .seg-fill { background: linear-gradient(90deg, rgba(56,189,248,0.55), rgba(129,140,248,0.75)); }
+  .seg.active { border-color: rgba(56,189,248,0.6); color: #fff; }
+  .seg.done .seg-fill { width: 100% !important; background: rgba(52,211,153,0.45); }
+  .seg.done { border-color: rgba(52,211,153,0.5); color: #d1fae5; }
+  .seg.paused .seg-fill { background: rgba(251,191,36,0.42); }
+  .seg.paused, .seg.retry { border-color: rgba(251,191,36,0.55); color: var(--amber); }
+  .seg.error { border-color: rgba(251,113,133,0.55); color: var(--rose); }
+  .seg span { position: relative; z-index: 1; }
+  .legend { display: flex; gap: 14px; font-size: 11px; color: var(--muted); margin-top: 8px; flex-wrap: wrap; }
+  .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; }
+
+  /* Modals */
+  .modal-bg {
+    position: fixed; inset: 0; background: rgba(2, 6, 23, 0.72);
+    backdrop-filter: blur(6px); display: none; place-items: center; z-index: 50; padding: 16px;
+  }
+  .modal-bg.open { display: grid; }
+  .modal {
+    width: min(560px, 100%); background: #0f172a;
+    border: 1px solid rgba(148,163,184,0.22); border-radius: 16px;
+    padding: 20px; box-shadow: var(--shadow);
+  }
+  .modal-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+  .modal-head h2 { margin: 0; font-size: 16px; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 12px; background: #090e1a; padding: 4px; border-radius: 10px; border: 1px solid var(--border); }
+  .tab {
+    flex: 1; border: 0; background: transparent; color: var(--muted); padding: 7px;
+    border-radius: 7px; font: inherit; font-weight: 600; font-size: 12.5px; cursor: pointer;
+  }
+  .tab.active { background: #1e293b; color: #fff; }
+  .field { margin-top: 10px; }
+  .field label { display: block; font-size: 11.5px; color: var(--muted); margin-bottom: 4px; font-weight: 600; }
+  .field input, .field select {
+    width: 100%; padding: 9px 11px; border-radius: 9px;
+    border: 1px solid var(--border); background: #080d18; color: var(--text); font: inherit;
+    outline: none;
+  }
+  .field input:focus { border-color: var(--cyan); }
+  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .probe-box {
+    margin-top: 10px; padding: 10px 12px; border-radius: 10px;
+    background: rgba(56,189,248,0.08); border: 1px solid rgba(56,189,248,0.22);
+    font-size: 12px; display: none;
+  }
+  .probe-box.show { display: block; }
+  .code-box {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    background: #080d18; border: 1px solid var(--border); border-radius: 9px;
+    padding: 9px 11px; font-family: ui-monospace, Consolas, monospace; font-size: 11.5px;
+    color: var(--cyan); word-break: break-all; margin: 6px 0;
+  }
+  .step-card {
+    display: flex; gap: 10px; padding: 9px 11px; border-radius: 10px;
+    background: rgba(255,255,255,0.03); border: 1px solid var(--border); margin-top: 8px;
+  }
+  .step-num {
+    width: 22px; height: 22px; border-radius: 50%; background: var(--cyan); color: #05121d;
+    display: grid; place-items: center; font-weight: 700; font-size: 12px; flex-shrink: 0;
+  }
+  .bench-bar {
+    height: 8px; border-radius: 99px; background: rgba(148,163,184,0.14); overflow: hidden; margin-top: 5px;
+  }
+  .bench-bar > div { height: 100%; background: linear-gradient(90deg, #38bdf8, #34d399); border-radius: 99px; }
+
+  .toast {
+    position: fixed; right: 20px; bottom: 20px; z-index: 80;
+    background: #0f172a; border: 1px solid var(--border-strong);
+    padding: 10px 14px; border-radius: 10px; box-shadow: var(--shadow);
+    font-size: 12.5px; display: none;
+  }
+  .toast.show { display: block; }
+
+  @media (max-width: 960px) {
+    .kpi-row { grid-template-columns: 1fr 1fr; }
+    aside { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<aside>
+  <div class="brand">
+    <div class="brand-logo">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="#04121f" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 19h14"/>
+      </svg>
+    </div>
+    <div>
+      <div class="brand-title">CloudBridge</div>
+      <div class="brand-sub">IDM Engine · Rust</div>
+    </div>
+  </div>
+
+  <div class="nav-group">
+    <div class="nav-label">Queue</div>
+    <button class="nav-item active" data-filter="all">
+      <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18"/></svg>All Downloads</span>
+      <span class="badge" id="cnt-all">0</span>
+    </button>
+    <button class="nav-item" data-filter="running">
+      <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>Downloading</span>
+      <span class="badge" id="cnt-running">0</span>
+    </button>
+    <button class="nav-item" data-filter="paused">
+      <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>Paused</span>
+      <span class="badge" id="cnt-paused">0</span>
+    </button>
+    <button class="nav-item" data-filter="scheduled">
+      <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Scheduled</span>
+      <span class="badge" id="cnt-scheduled">0</span>
+    </button>
+    <button class="nav-item" data-filter="completed">
+      <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m20 6-11 11-5-5"/></svg>Completed</span>
+      <span class="badge" id="cnt-completed">0</span>
+    </button>
+    <button class="nav-item" data-filter="failed">
+      <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 8v4m0 4h.01"/></svg>Failed</span>
+      <span class="badge" id="cnt-failed">0</span>
+    </button>
+  </div>
+
+  <div class="nav-group">
+    <div class="nav-label">Categories</div>
+    <button class="nav-item" data-filter="cat:media">
+      <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="6 4 20 12 6 20 6 4"/></svg>Videos &amp; Audio</span>
+      <span class="badge" id="cnt-media">0</span>
+    </button>
+    <button class="nav-item" data-filter="cat:archive">
+      <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 8v13H3V8M1 3h22v5H1zM10 12h4"/></svg>Archives &amp; ISOs</span>
+      <span class="badge" id="cnt-archive">0</span>
+    </button>
+    <button class="nav-item" data-filter="cat:program">
+      <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m7 8-4 4 4 4M17 8l4 4-4 4M14 4l-4 16"/></svg>Programs</span>
+      <span class="badge" id="cnt-program">0</span>
+    </button>
+    <button class="nav-item" data-filter="cat:document">
+      <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>Documents</span>
+      <span class="badge" id="cnt-document">0</span>
+    </button>
+  </div>
+
+  <div class="aside-footer">
+    <div class="ext-card" onclick="openModal('extModal')">
+      <div class="ext-card-title">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="4"/><path d="M21.17 8H12M3.95 6.06 8.54 14M10.88 21.94 15.46 14"/></svg>
+        Chrome Extension
+      </div>
+      <div class="ext-card-sub">Auto-capture browser downloads</div>
+    </div>
+    <button class="btn" style="width:100%;justify-content:center" onclick="openDownloadsDir()">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+      Open Downloads
+    </button>
+    <div class="cache-mini">
+      <span>Dedup Cache</span>
+      <span id="cacheMini">0 chunks</span>
+    </div>
+  </div>
+</aside>
+
+<main>
+  <div class="toolbar">
+    <form class="quick-bar" onsubmit="quickDownload(event)">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+      <input id="quickUrl" placeholder="Paste any file URL and press Enter…" autocomplete="off" />
+      <button type="submit" class="btn btn-primary" style="padding:7px 13px">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 5v14M5 12h14"/></svg>
+        Download
+      </button>
+    </form>
+
+    <button class="btn" onclick="openModal('addModal')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+      Add / Cloud
+    </button>
+    <button class="btn" onclick="openBenchModal()">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>
+      Speed Test
+    </button>
+    <button class="btn" onclick="openModal('extModal')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="4"/></svg>
+      Extension
+    </button>
+    <button class="btn" onclick="openSettingsModal()">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      Settings
+    </button>
+    <div class="net-pill" id="netPill"><span class="dot"></span><span id="netText">Online · Auto-Resume</span></div>
+  </div>
+
+  <div class="content">
+    <div class="kpi-row">
+      <div class="kpi">
+        <div>
+          <div class="kpi-label">Live Speed</div>
+          <div class="kpi-val"><span id="kpiSpeed">0.00</span> <span style="font-size:13px;color:var(--muted);font-weight:500">Mbps</span></div>
+          <div class="kpi-sub" id="kpiSpeedSub">Idle · Ready for max throughput</div>
+        </div>
+        <div class="spark-wrap"><canvas id="speedCanvas"></canvas></div>
+      </div>
+      <div class="kpi">
+        <div>
+          <div class="kpi-label">Active Threads</div>
+          <div class="kpi-val" id="kpiThreads">0</div>
+          <div class="kpi-sub" id="kpiRunning">0 active downloads</div>
+        </div>
+      </div>
+      <div class="kpi">
+        <div>
+          <div class="kpi-label">Downloaded</div>
+          <div class="kpi-val" id="kpiTotal">0 B</div>
+          <div class="kpi-sub" id="kpiDoneCount">0 completed files</div>
+        </div>
+      </div>
+      <div class="kpi" style="cursor:pointer" onclick="openBenchModal()">
+        <div>
+          <div class="kpi-label">Fastest Server</div>
+          <div class="kpi-val" style="font-size:16px" id="kpiBestServer">Click to test</div>
+          <div class="kpi-sub" id="kpiBestSpeed">Benchmarks cloud &amp; CDN</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="table-card">
+      <div class="table-head-bar">
+        <div class="table-title">
+          <span id="viewTitle">All Downloads</span>
+          <span class="badge" id="viewCount">0</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <span style="font-size:11.5px;color:var(--dim)" id="dlPathLabel">Saving to Downloads\CloudBridge Downloads</span>
+          <label id="deleteFilesWrap" style="display:none;align-items:center;gap:5px;font-size:11px;color:var(--muted);cursor:pointer" title="When checked, Clear Completed will also permanently delete finished files from disk">
+            <input type="checkbox" id="deleteFilesChk" /> Also delete files
+          </label>
+          <button class="btn btn-icon btn-danger" id="clearCompletedBtn" style="display:none;padding:5px 10px;font-size:11.5px" onclick="clearCompleted()" title="Clear completed items from the list">Clear Completed</button>
+        </div>
+      </div>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>File</th>
+              <th>Size</th>
+              <th>Progress</th>
+              <th>Speed</th>
+              <th>ETA</th>
+              <th>Status</th>
+              <th style="text-align:right">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="jobRows"></tbody>
+        </table>
+        <div class="empty" id="emptyState">
+          <div class="empty-icon">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12m0 0-5-5m5 5 5-5"/><path d="M5 19h14"/></svg>
+          </div>
+          <h3>Ready for ultra-fast downloads</h3>
+          <p>Paste any URL above, click any download in Chrome with the CloudBridge extension, or run a quick 5 MB live test to see multi-segment acceleration.</p>
+          <div class="empty-actions">
+            <button class="btn btn-primary" onclick="runDemoDownload()">Run 5 MB Demo Download</button>
+            <button class="btn" onclick="openModal('extModal')">Install Chrome Extension</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="inspector hidden" id="inspector">
+      <div class="insp-head">
+        <div>
+          <div class="insp-title">
+            <span id="inspName">Select a download</span>
+            <span class="status-pill st-running" id="inspStatus">running</span>
+            <span class="badge" id="inspResumable">Resumable</span>
+            <span class="badge" id="inspHashBadge" style="display:none;cursor:pointer" onclick="copySelectedHash()" title="Click to copy SHA-256"></span>
+          </div>
+          <div style="font-size:11px;color:var(--dim);margin-top:2px" id="inspMeta"></div>
+          <div style="font-size:11px;color:var(--cyan);margin-top:2px" id="inspTune"></div>
+        </div>
+        <div style="display:flex;gap:6px">
+          <button class="btn btn-icon" id="inspToggleBtn" onclick="toggleSelectedJob()">Pause</button>
+          <button class="btn btn-icon" onclick="openSelectedFolder()">Folder</button>
+          <button class="btn btn-icon btn-danger" id="inspDelDiskBtn" onclick="deleteSelectedFromDisk()" title="Delete item and remove file from disk">Delete File</button>
+          <button class="btn btn-icon" onclick="closeInspector()">Close</button>
+        </div>
+      </div>
+      <div class="prog-track" style="height:9px"><div class="prog-fill" id="inspBar" style="width:0%"></div></div>
+      <div class="seg-grid" id="segGrid"></div>
+      <div class="legend">
+        <span><i style="background:rgba(56,189,248,0.7)"></i>Active thread</span>
+        <span><i style="background:rgba(52,211,153,0.65)"></i>Complete</span>
+        <span><i style="background:rgba(251,191,36,0.65)"></i>Paused / Retry</span>
+        <span><i style="background:rgba(148,163,184,0.28)"></i>Queued</span>
+      </div>
+    </div>
+  </div>
+</main>
+
+<!-- Add Download / Cloud Modal -->
+<div class="modal-bg" id="addModal" onclick="bgClose(event,'addModal')">
+  <div class="modal">
+    <div class="modal-head">
+      <h2>Add New Download</h2>
+      <button class="btn btn-icon" onclick="closeModal('addModal')">✕</button>
+    </div>
+    <div class="tabs">
+      <button class="tab active" id="tabDirect" onclick="switchAddTab('direct')">Direct Fast (IDM)</button>
+      <button class="tab" id="tabCloud" onclick="switchAddTab('cloud')">Cloud Worker / Manifest</button>
+    </div>
+
+    <div id="paneDirect">
+      <div class="field">
+        <label for="mUrl">File URL</label>
+        <div style="display:flex;gap:8px">
+          <input id="mUrl" placeholder="https://example.com/file.zip" />
+          <button class="btn" type="button" onclick="probeUrl()">Inspect</button>
+        </div>
+      </div>
+      <div class="probe-box" id="probeBox"></div>
+      <div class="row2">
+        <div class="field">
+          <label for="mName">Save As (optional)</label>
+          <input id="mName" placeholder="auto-detect filename" />
+        </div>
+        <div class="field">
+          <label for="mConc">Max Threads (1–32)</label>
+          <input id="mConc" type="number" min="1" max="32" value="16" />
+        </div>
+      </div>
+      <div class="field">
+        <label for="mMirrors">Extra Mirror URLs (optional, one per line — multi-mirror racing)</label>
+        <textarea id="mMirrors" rows="2" style="width:100%;padding:8px 10px;border-radius:9px;border:1px solid var(--border);background:#080d18;color:var(--text);font:inherit;resize:vertical" placeholder="https://mirror.example.com/same-file.zip"></textarea>
+      </div>
+      <div class="field">
+        <label for="mSha256">Expected SHA-256 (optional — auto-verifies on finish)</label>
+        <input id="mSha256" placeholder="64-character hex digest" />
+      </div>
+      <div style="display:flex;gap:16px;margin-top:10px;font-size:12px;color:var(--muted);flex-wrap:wrap">
+        <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="mAutoTune" checked /> Adaptive Auto-Concurrency</label>
+        <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="mSchedule" /> Queue for Schedule Window</label>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
+        <button class="btn" onclick="closeModal('addModal')">Cancel</button>
+        <button class="btn btn-primary" onclick="submitModalDirect()">Start Download</button>
+      </div>
+    </div>
+
+    <div id="paneCloud" style="display:none">
+      <div class="field">
+        <label for="mManifest">Pull Cloud Manifest URL or Local Path</label>
+        <input id="mManifest" placeholder="https://github.com/.../file.manifest.json" />
+      </div>
+      <div class="field">
+        <label for="mLanPeer">Optional Wi-Fi / LAN Peer (Zero Internet)</label>
+        <input id="mLanPeer" placeholder="http://192.168.1.50:9090" />
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px">
+        <button class="btn btn-primary" onclick="submitModalPull()">Pull &amp; Verify</button>
+      </div>
+      <hr style="border:0;border-top:1px solid var(--border);margin:14px 0" />
+      <div style="font-size:12px;font-weight:600;margin-bottom:4px">Or Offload Download to Free GitHub Actions Cloud</div>
+      <div class="field">
+        <label for="mCloudUrl">Remote Source URL</label>
+        <input id="mCloudUrl" placeholder="https://example.com/big-dataset.tar.gz" />
+      </div>
+      <div class="row2">
+        <div class="field"><label for="mChunkMb">Chunk MB</label><input id="mChunkMb" type="number" min="1" max="100" value="16" /></div>
+        <div class="field"><label for="mZstd">Zstd Level (1–19)</label><input id="mZstd" type="number" min="1" max="19" value="6" /></div>
+      </div>
+      <div style="margin-top:12px;padding:9px 11px;border-radius:9px;background:rgba(52,211,153,0.08);border:1px solid rgba(52,211,153,0.22);font-size:11.5px;color:var(--muted)">
+        <strong style="color:var(--emerald)">Fastest Free Cloud Stack:</strong> Oracle Always Free (<strong>10 TB/mo</strong> egress) + Cloudflare R2 (<strong>$0 unlimited egress</strong>) + GitHub Actions. <em>Google Cloud e2-micro caps Premium egress at 1 GB/mo.</em>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
+        <button class="btn" onclick="closeModal('addModal')">Close</button>
+        <button class="btn btn-primary" onclick="submitModalCloud()">Send to Cloud</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Chrome Extension Modal -->
+<div class="modal-bg" id="extModal" onclick="bgClose(event,'extModal')">
+  <div class="modal">
+    <div class="modal-head">
+      <h2>Add CloudBridge to Chrome / Edge</h2>
+      <button class="btn btn-icon" onclick="closeModal('extModal')">✕</button>
+    </div>
+    <p style="margin:0 0 8px;color:var(--muted);font-size:12.5px">
+      Automatically intercept any browser download or right-click any link, video, or image to download it at max multi-thread speed with Wi-Fi auto-resume.
+    </p>
+    <div class="step-card">
+      <div class="step-num">1</div>
+      <div style="flex:1">
+        <div style="font-weight:600">Open Extensions page</div>
+        <div class="code-box"><span>chrome://extensions</span><button class="btn btn-icon" onclick="copyText('chrome://extensions')">Copy</button></div>
+        <div style="font-size:11.5px;color:var(--muted)">Turn ON <strong>Developer mode</strong> (top-right toggle). Works on Edge (<code>edge://extensions</code>) &amp; Brave too.</div>
+      </div>
+    </div>
+    <div class="step-card">
+      <div class="step-num">2</div>
+      <div style="flex:1">
+        <div style="font-weight:600">Click "Load unpacked" and pick this folder</div>
+        <div class="code-box"><span id="extPathText">Loading…</span><button class="btn btn-icon" onclick="copyExtPath()">Copy</button></div>
+      </div>
+    </div>
+    <div class="step-card">
+      <div class="step-num">3</div>
+      <div style="flex:1">
+        <div style="font-weight:600">Done!</div>
+        <div style="font-size:12px;color:var(--muted)">Every download you start in Chrome now routes into CloudBridge automatically. Toggle auto-capture anytime from the extension popup.</div>
+      </div>
+    </div>
+    <div style="display:flex;justify-content:flex-end;margin-top:14px">
+      <button class="btn btn-primary" onclick="closeModal('extModal')">Got it</button>
+    </div>
+  </div>
+</div>
+
+<!-- Speed Benchmark Modal -->
+<div class="modal-bg" id="benchModal" onclick="bgClose(event,'benchModal')">
+  <div class="modal">
+    <div class="modal-head">
+      <h2>Fastest Free Cloud &amp; CDN Benchmark</h2>
+      <button class="btn btn-icon" onclick="closeModal('benchModal')">✕</button>
+    </div>
+    <div id="benchBody" style="font-size:12.5px;color:var(--muted)">Click Run Speed Test to rank endpoints on your current Wi-Fi.</div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
+      <button class="btn" onclick="closeModal('benchModal')">Close</button>
+      <button class="btn btn-primary" id="benchRunBtn" onclick="runBench()">Run Speed Test</button>
+    </div>
+  </div>
+</div>
+
+<!-- Settings Modal -->
+<div class="modal-bg" id="settingsModal" onclick="bgClose(event,'settingsModal')">
+  <div class="modal">
+    <div class="modal-head">
+      <h2>Engine &amp; Scheduler Settings</h2>
+      <button class="btn btn-icon" onclick="closeModal('settingsModal')">✕</button>
+    </div>
+    <div class="field">
+      <label for="sDownloadDir">Download Folder</label>
+      <input id="sDownloadDir" placeholder="C:\Users\...\Downloads\CloudBridge Downloads" />
+    </div>
+    <div class="row2">
+      <div class="field">
+        <label for="sConc">Default Max Threads (1–32)</label>
+        <input id="sConc" type="number" min="1" max="32" value="16" />
+      </div>
+      <div class="field">
+        <label for="sLimit">Speed Limit Mbps (0 = unlimited)</label>
+        <input id="sLimit" type="number" min="0" step="0.5" value="0" />
+      </div>
+    </div>
+    <div style="display:flex;gap:16px;margin-top:12px;font-size:12.5px;color:var(--muted);flex-wrap:wrap">
+      <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="sAutoConc" checked /> Adaptive Auto-Concurrency</label>
+      <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="sAutoResume" checked /> Auto-Resume on Wi-Fi Reconnect</label>
+    </div>
+    <hr style="border:0;border-top:1px solid var(--border);margin:14px 0" />
+    <label style="display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;cursor:pointer"><input type="checkbox" id="sSchedEn" /> Off-Peak Download Scheduler</label>
+    <div class="row2">
+      <div class="field"><label for="sSchedStart">Start Time (local)</label><input id="sSchedStart" type="time" value="01:00" /></div>
+      <div class="field"><label for="sSchedEnd">End Time (local)</label><input id="sSchedEnd" type="time" value="06:00" /></div>
+    </div>
+    <hr style="border:0;border-top:1px solid var(--border);margin:14px 0" />
+    <div style="font-size:12.5px;font-weight:600;margin-bottom:2px">Free Cloud Backends (Optional)</div>
+    <div style="font-size:11px;color:var(--dim);margin-bottom:6px">Configure once to auto-benchmark &amp; pull from your free cloud accounts.</div>
+    <div class="field"><label for="sGhRepo">GitHub Actions Repo (e.g. username/cloudbridge)</label><input id="sGhRepo" placeholder="username/cloudbridge" /></div>
+    <div class="row2">
+      <div class="field"><label for="sR2Url">Cloudflare R2 Public URL</label><input id="sR2Url" placeholder="https://pub-xxx.r2.dev" /></div>
+      <div class="field"><label for="sOracleUrl">Oracle Always Free Peer URL</label><input id="sOracleUrl" placeholder="https://your-vps:9090" /></div>
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
+      <button class="btn" onclick="closeModal('settingsModal')">Cancel</button>
+      <button class="btn btn-primary" onclick="saveSettings()">Save Settings</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const state = {
+  jobs: [],
+  filter: 'all',
+  selectedId: null,
+  extDir: '',
+  speedHistory: new Array(48).fill(0),
+};
+
+const fmtBytes = (b) => {
+  if (!b || b <= 0) return '0 B';
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0, v = b;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return v.toFixed(i === 0 ? 0 : 2) + ' ' + u[i];
+};
+
+const fmtEta = (s) => {
+  if (s == null || !isFinite(s)) return '—';
+  if (s <= 0) return '0s';
+  if (s < 60) return s + 's';
+  const m = Math.floor(s / 60), rem = s % 60;
+  if (m < 60) return `${m}m ${rem}s`;
+  return `${Math.floor(m / 60)}h ${m % 60}m`;
+};
+
+const toast = (msg) => {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(window.__tTimer);
+  window.__tTimer = setTimeout(() => el.classList.remove('show'), 2800);
+};
+
+const openModal = (id) => document.getElementById(id).classList.add('open');
+const closeModal = (id) => document.getElementById(id).classList.remove('open');
+const bgClose = (e, id) => { if (e.target.id === id) closeModal(id); };
+
+function switchAddTab(tab) {
+  document.getElementById('tabDirect').classList.toggle('active', tab === 'direct');
+  document.getElementById('tabCloud').classList.toggle('active', tab === 'cloud');
+  document.getElementById('paneDirect').style.display = tab === 'direct' ? 'block' : 'none';
+  document.getElementById('paneCloud').style.display = tab === 'cloud' ? 'block' : 'none';
+}
+
+function catSvg(cat) {
+  if (cat === 'media') return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
+  if (cat === 'archive') return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 8v13H3V8M1 3h22v5H1zM10 12h4"/></svg>';
+  if (cat === 'program') return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m7 8-4 4 4 4M17 8l4 4-4 4M14 4l-4 16"/></svg>';
+  if (cat === 'document') return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>';
+  return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/></svg>';
+}
+
+document.querySelectorAll('.nav-item').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.nav-item').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    state.filter = btn.dataset.filter;
+    document.getElementById('viewTitle').textContent = btn.querySelector('.nav-left').textContent.trim();
+    renderJobs();
+  });
+});
+
+async function loadStatus() {
+  try {
+    const r = await fetch('/api/status');
+    const d = await r.json();
+    state.extDir = d.extension_dir || '';
+    document.getElementById('extPathText').textContent = state.extDir || 'extension/';
+    document.getElementById('dlPathLabel').textContent = 'Saving to ' + d.download_dir;
+    if (d.cache) {
+      document.getElementById('cacheMini').textContent = `${d.cache.chunk_count} chunks · ${fmtBytes(d.cache.total_bytes)}`;
+    }
+    if (d.concurrency) document.getElementById('mConc').value = d.concurrency;
+  } catch {}
+}
+
+function updateNetworkPill() {
+  const pill = document.getElementById('netPill');
+  const txt = document.getElementById('netText');
+  if (navigator.onLine) {
+    pill.classList.remove('offline');
+    txt.textContent = 'Online · Auto-Resume';
+  } else {
+    pill.classList.add('offline');
+    txt.textContent = 'Offline · Waiting for Wi-Fi';
+  }
+}
+window.addEventListener('online', updateNetworkPill);
+window.addEventListener('offline', updateNetworkPill);
+updateNetworkPill();
+
+function drawSparkline() {
+  const canvas = document.getElementById('speedCanvas');
+  const rect = canvas.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.max(100, Math.floor(rect.width * dpr));
+  const h = Math.max(36, Math.floor(rect.height * dpr));
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, w, h);
+
+  const vals = state.speedHistory;
+  const max = Math.max(10, ...vals) * 1.15;
+  const step = w / (vals.length - 1);
+
+  const grad = ctx.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0, 'rgba(56, 189, 248, 0.38)');
+  grad.addColorStop(1, 'rgba(56, 189, 248, 0.0)');
+
+  ctx.beginPath();
+  ctx.moveTo(0, h);
+  vals.forEach((v, i) => {
+    const x = i * step;
+    const y = h - (v / max) * (h - 6) - 2;
+    ctx.lineTo(x, y);
+  });
+  ctx.lineTo(w, h);
+  ctx.closePath();
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  ctx.beginPath();
+  vals.forEach((v, i) => {
+    const x = i * step;
+    const y = h - (v / max) * (h - 6) - 2;
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  });
+  ctx.strokeStyle = '#38bdf8';
+  ctx.lineWidth = 2 * dpr;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+}
+
+async function pollJobs() {
+  try {
+    const r = await fetch('/api/jobs');
+    const d = await r.json();
+    state.jobs = d.jobs || [];
+    const sum = d.summary || {};
+
+    const spd = sum.total_speed_mbps || 0;
+    state.speedHistory.push(spd);
+    state.speedHistory.shift();
+    document.getElementById('kpiSpeed').textContent = spd.toFixed(2);
+    document.getElementById('kpiSpeedSub').textContent = sum.running_count > 0
+      ? `Accelerating ${sum.running_count} transfer(s)`
+      : 'Idle · Ready for max throughput';
+    document.getElementById('kpiThreads').textContent = sum.active_threads || 0;
+    document.getElementById('kpiRunning').textContent = `${sum.running_count || 0} active downloads`;
+    document.getElementById('kpiTotal').textContent = fmtBytes(sum.total_completed_bytes || 0);
+    const doneCount = state.jobs.filter(j => j.status === 'completed').length;
+    document.getElementById('kpiDoneCount').textContent = `${doneCount} completed file${doneCount === 1 ? '' : 's'}`;
+
+    drawSparkline();
+    updateCounts();
+    renderJobs();
+    renderInspector();
+  } catch {}
+}
+
+function updateCounts() {
+  const j = state.jobs;
+  const doneCnt = j.filter(x => x.status === 'completed').length;
+  const finishedCnt = j.filter(x => x.status === 'completed' || x.status === 'cancelled').length;
+  document.getElementById('cnt-all').textContent = j.length;
+  document.getElementById('cnt-running').textContent = j.filter(x => x.status === 'running').length;
+  document.getElementById('cnt-paused').textContent = j.filter(x => x.status === 'paused').length;
+  const schedEl = document.getElementById('cnt-scheduled');
+  if (schedEl) schedEl.textContent = j.filter(x => x.status === 'scheduled').length;
+  document.getElementById('cnt-completed').textContent = doneCnt;
+  document.getElementById('cnt-failed').textContent = j.filter(x => x.status === 'failed' || x.status === 'cancelled').length;
+  document.getElementById('cnt-media').textContent = j.filter(x => x.category === 'media').length;
+  document.getElementById('cnt-archive').textContent = j.filter(x => x.category === 'archive').length;
+  document.getElementById('cnt-program').textContent = j.filter(x => x.category === 'program').length;
+  document.getElementById('cnt-document').textContent = j.filter(x => x.category === 'document').length;
+
+  const clearBtn = document.getElementById('clearCompletedBtn');
+  const delWrap = document.getElementById('deleteFilesWrap');
+  if (clearBtn) {
+    if (finishedCnt > 0) {
+      clearBtn.style.display = 'inline-flex';
+      clearBtn.textContent = `Clear Completed (${finishedCnt})`;
+      if (delWrap) delWrap.style.display = 'inline-flex';
+    } else {
+      clearBtn.style.display = 'none';
+      if (delWrap) { delWrap.style.display = 'none'; document.getElementById('deleteFilesChk').checked = false; }
+    }
+  }
+}
+
+function filteredJobs() {
+  const f = state.filter;
+  if (f === 'all') return state.jobs;
+  if (f.startsWith('cat:')) return state.jobs.filter(j => j.category === f.slice(4));
+  if (f === 'failed') return state.jobs.filter(j => j.status === 'failed' || j.status === 'cancelled');
+  return state.jobs.filter(j => j.status === f);
+}
+
+function esc(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function renderJobs() {
+  const list = filteredJobs();
+  document.getElementById('viewCount').textContent = list.length;
+  const tbody = document.getElementById('jobRows');
+  const empty = document.getElementById('emptyState');
+
+  if (!list.length) {
+    tbody.innerHTML = '';
+    empty.style.display = 'flex';
+    return;
+  }
+  empty.style.display = 'none';
+
+  tbody.innerHTML = list.map(j => {
+    const pct = Math.min(100, Math.max(0, j.progress_pct || 0));
+    const fillCls = j.status === 'completed' ? 'done' : j.status === 'paused' ? 'paused' : (j.status === 'failed' || j.status === 'cancelled') ? 'failed' : '';
+    const srcCls = j.source === 'chrome' ? 'chrome' : j.source === 'cloud' ? 'cloud' : '';
+    const srcLbl = j.source === 'chrome' ? 'Chrome' : j.source === 'cloud' ? 'Cloud' : 'Direct';
+    const selCls = j.id === state.selectedId ? 'selected' : '';
+    const toggleBtn = j.status === 'running'
+      ? `<button class="btn btn-icon" title="Pause" onclick="event.stopPropagation();pauseJob('${j.id}')">⏸</button>`
+      : (j.status === 'paused' || j.status === 'failed')
+        ? `<button class="btn btn-icon" title="Resume" onclick="event.stopPropagation();resumeJob('${j.id}')">▶</button>`
+        : `<button class="btn btn-icon" title="Open folder" onclick="event.stopPropagation();openJobFolder('${j.id}')">📂</button>`;
+
+    return `
+      <tr class="${selCls}" onclick="selectJob('${j.id}')">
+        <td>
+          <div class="file-cell">
+            <div class="cat-icon cat-${esc(j.category)}">${catSvg(j.category)}</div>
+            <div style="min-width:0">
+              <div class="file-name" title="${esc(j.file_name)}">${esc(j.file_name)}</div>
+              <div class="file-meta">
+                <span class="src-pill ${srcCls}">${srcLbl}</span>
+                <span>${j.resumable ? `${j.concurrency || 1} threads` : '1 stream'}</span>
+              </div>
+            </div>
+          </div>
+        </td>
+        <td>${j.total_bytes > 0 ? fmtBytes(j.total_bytes) : '—'}</td>
+        <td>
+          <div class="prog-wrap">
+            <div class="prog-track"><div class="prog-fill ${fillCls}" style="width:${pct.toFixed(1)}%"></div></div>
+            <div class="prog-text">
+              <span>${pct.toFixed(1)}%</span>
+              <span>${j.chunks_total > 0 ? `${j.chunks_done}/${j.chunks_total}` : ''}</span>
+            </div>
+          </div>
+        </td>
+        <td>${j.status === 'running' ? `<strong style="color:var(--cyan)">${j.speed_mbps.toFixed(2)}</strong> Mbps` : '—'}</td>
+        <td>${j.status === 'running' ? fmtEta(j.eta_secs) : (j.status === 'completed' ? 'Done' : '—')}</td>
+        <td><span class="status-pill st-${esc(j.status)}">${esc(j.status)}</span></td>
+        <td>
+          <div class="actions">
+            ${toggleBtn}
+            <button class="btn btn-icon btn-danger" title="Remove" onclick="event.stopPropagation();deleteJob('${j.id}')">✕</button>
+          </div>
+        </td>
+      </tr>
+    `;
+  }).join('');
+}
+
+function selectJob(id) {
+  state.selectedId = id;
+  renderJobs();
+  renderInspector();
+}
+function closeInspector() {
+  state.selectedId = null;
+  document.getElementById('inspector').classList.add('hidden');
+  renderJobs();
+}
+
+function renderInspector() {
+  const insp = document.getElementById('inspector');
+  const job = state.jobs.find(j => j.id === state.selectedId);
+  if (!job) { insp.classList.add('hidden'); return; }
+  insp.classList.remove('hidden');
+
+  document.getElementById('inspName').textContent = job.file_name;
+  const st = document.getElementById('inspStatus');
+  st.textContent = job.status;
+  st.className = 'status-pill st-' + job.status;
+  document.getElementById('inspResumable').textContent = job.resumable ? 'Resume OK' : 'Single Stream';
+  document.getElementById('inspMeta').textContent = job.status === 'running'
+    ? `${fmtBytes(job.done_bytes)} / ${fmtBytes(job.total_bytes)} · ${job.speed_mbps.toFixed(2)} Mbps · ${job.message}`
+    : `${fmtBytes(job.done_bytes)} / ${fmtBytes(job.total_bytes)} · ${job.message}`;
+  const tuneEl = document.getElementById('inspTune');
+  if (tuneEl) {
+    const mirrorInfo = (job.mirrors && job.mirrors.length) ? ` · ${job.mirrors.length + 1} mirrors` : '';
+    const note = (!job.resumable && (job.tuning_note || '').toLowerCase().includes('single stream')) ? '' : (job.tuning_note || '');
+    tuneEl.textContent = note + mirrorInfo;
+    tuneEl.style.display = tuneEl.textContent ? 'block' : 'none';
+  }
+  const hb = document.getElementById('inspHashBadge');
+  if (hb) {
+    if (job.hash_status === 'verified') {
+      hb.style.display = 'inline-flex';
+      hb.style.color = 'var(--emerald)';
+      hb.textContent = 'SHA-256 ✓';
+    } else if (job.hash_status === 'mismatch') {
+      hb.style.display = 'inline-flex';
+      hb.style.color = 'var(--rose)';
+      hb.textContent = 'SHA-256 MISMATCH!';
+    } else if (job.hash_status === 'computed' && job.sha256) {
+      hb.style.display = 'inline-flex';
+      hb.style.color = 'var(--cyan)';
+      hb.textContent = `SHA-256 ${job.sha256.slice(0, 8)}…`;
+    } else {
+      hb.style.display = 'none';
+    }
+  }
+  const bar = document.getElementById('inspBar');
+  bar.style.width = `${Math.min(100, job.progress_pct || 0).toFixed(1)}%`;
+  bar.className = 'prog-fill ' + (job.status === 'completed' ? 'done' : job.status === 'paused' ? 'paused' : '');
+  const toggleBtn = document.getElementById('inspToggleBtn');
+  if (job.status === 'completed' || job.status === 'cancelled') {
+    toggleBtn.style.display = 'none';
+  } else {
+    toggleBtn.style.display = 'inline-flex';
+    toggleBtn.textContent = job.status === 'running' ? 'Pause' : 'Resume';
+  }
+
+  const segs = job.segments || [];
+  const grid = document.getElementById('segGrid');
+  if (!segs.length) {
+    grid.innerHTML = `<div style="grid-column:1/-1;font-size:11.5px;color:var(--dim)">Waiting for server range headers…</div>`;
+    return;
+  }
+  grid.innerHTML = segs.map(s => {
+    const pct = s.total > 0 ? Math.min(100, (s.done / s.total) * 100) : (s.status === 'done' ? 100 : 0);
+    const spdLbl = (s.status === 'active' && s.speed_mbps > 0.05) ? ` · ${s.speed_mbps.toFixed(1)}M` : '';
+    return `
+      <div class="seg ${esc(s.status)}" style="min-width:64px" title="Thread #${s.id + 1}: ${fmtBytes(s.done)} / ${fmtBytes(s.total)} · ${(s.speed_mbps || 0).toFixed(2)} Mbps · retries: ${s.retries}">
+        <div class="seg-fill" style="width:${pct.toFixed(0)}%"></div>
+        <span>#${s.id + 1}${spdLbl}</span>
+      </div>
+    `;
+  }).join('');
+}
+
+async function quickDownload(e) {
+  e.preventDefault();
+  const inp = document.getElementById('quickUrl');
+  const url = inp.value.trim();
+  if (!url) return;
+  inp.value = '';
+  const conc = parseInt(document.getElementById('mConc').value || '16', 10);
+  await startDirect(url, null, conc);
+}
+
+async function startDirect(url, output_name, concurrency) {
+  const r = await fetch('/api/fetch', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url, output_name, concurrency: concurrency || 16, source: 'app' })
+  });
+  const d = await r.json();
+  if (d.ok) {
+    state.selectedId = d.id;
+    toast('Download started with parallel acceleration!');
+    pollJobs();
+  } else {
+    toast(d.error || 'Could not start download');
+  }
+}
+
+async function runDemoDownload() {
+  await startDirect('https://speed.cloudflare.com/__down?bytes=5242880', 'CloudBridge_Demo_5MB.bin', 6);
+}
+
+async function probeUrl() {
+  const url = document.getElementById('mUrl').value.trim();
+  if (!url) return;
+  const box = document.getElementById('probeBox');
+  box.classList.add('show');
+  box.textContent = 'Inspecting server headers…';
+  const r = await fetch('/api/probe', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url })
+  });
+  const d = await r.json();
+  if (d.ok) {
+    const info = d.info;
+    document.getElementById('mName').value = info.file_name || '';
+    box.innerHTML = `<strong>${esc(info.file_name)}</strong> · ${info.total_size ? fmtBytes(info.total_size) : 'Unknown size'} · ` +
+      (info.accept_ranges ? '<span style="color:var(--emerald)">Multi-thread &amp; Resume Supported</span>' : '<span style="color:var(--amber)">Single-stream server</span>');
+  } else {
+    box.innerHTML = `<span style="color:var(--rose)">${esc(d.error || 'Inspect failed')}</span>`;
+  }
+}
+
+async function submitModalDirect() {
+  const url = document.getElementById('mUrl').value.trim();
+  if (!url) return toast('Enter a file URL first');
+  const name = document.getElementById('mName').value.trim() || null;
+  const conc = parseInt(document.getElementById('mConc').value || '16', 10);
+  const mirrors = (document.getElementById('mMirrors').value || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  const expected_sha256 = document.getElementById('mSha256').value.trim() || null;
+  const auto_tune = document.getElementById('mAutoTune').checked;
+  const scheduled = document.getElementById('mSchedule').checked;
+  closeModal('addModal');
+  const r = await fetch('/api/fetch', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url, output_name: name, concurrency: conc, auto_tune, mirrors, expected_sha256, scheduled, source: 'app' })
+  });
+  const d = await r.json();
+  if (d.ok) {
+    state.selectedId = d.id;
+    toast(d.scheduled ? 'Queued for off-peak schedule!' : 'Download started!');
+    pollJobs();
+  } else {
+    toast(d.error || 'Could not start download');
+  }
+}
+
+async function openSettingsModal() {
+  try {
+    const r = await fetch('/api/settings');
+    const s = await r.json();
+    document.getElementById('sDownloadDir').value = s.download_dir || '';
+    document.getElementById('sConc').value = s.concurrency || 16;
+    document.getElementById('sLimit').value = s.speed_limit_mbps || 0;
+    document.getElementById('sAutoConc').checked = !!s.auto_concurrency;
+    document.getElementById('sAutoResume').checked = !!s.auto_resume_online;
+    document.getElementById('sSchedEn').checked = !!s.schedule_enabled;
+    document.getElementById('sSchedStart').value = s.schedule_start || '01:00';
+    document.getElementById('sSchedEnd').value = s.schedule_end || '06:00';
+    document.getElementById('sGhRepo').value = s.github_repo || '';
+    document.getElementById('sR2Url').value = s.r2_public_url || '';
+    document.getElementById('sOracleUrl').value = s.oracle_peer_url || '';
+  } catch {}
+  openModal('settingsModal');
+}
+
+async function saveSettings() {
+  const payload = {
+    download_dir: document.getElementById('sDownloadDir').value.trim() || null,
+    concurrency: parseInt(document.getElementById('sConc').value || '16', 10),
+    speed_limit_mbps: parseFloat(document.getElementById('sLimit').value || '0'),
+    auto_concurrency: document.getElementById('sAutoConc').checked,
+    auto_resume_online: document.getElementById('sAutoResume').checked,
+    schedule_enabled: document.getElementById('sSchedEn').checked,
+    schedule_start: document.getElementById('sSchedStart').value || '01:00',
+    schedule_end: document.getElementById('sSchedEnd').value || '06:00',
+    github_repo: document.getElementById('sGhRepo').value.trim(),
+    r2_public_url: document.getElementById('sR2Url').value.trim(),
+    oracle_peer_url: document.getElementById('sOracleUrl').value.trim(),
+  };
+  const r = await fetch('/api/settings', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  const d = await r.json();
+  if (d.ok) {
+    closeModal('settingsModal');
+    toast('Settings saved & applied live!');
+    loadStatus();
+  } else {
+    toast(d.error || 'Failed saving settings');
+  }
+}
+
+function copySelectedHash() {
+  const job = state.jobs.find(j => j.id === state.selectedId);
+  if (job && job.sha256) copyText(job.sha256);
+}
+
+async function submitModalPull() {
+  const manifest = document.getElementById('mManifest').value.trim();
+  const lan_peer = document.getElementById('mLanPeer').value.trim() || null;
+  if (!manifest) return toast('Enter a manifest URL or path');
+  const r = await fetch('/api/pull', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ manifest, lan_peer })
+  });
+  const d = await r.json();
+  closeModal('addModal');
+  if (d.ok) { state.selectedId = d.id; toast('Pulling verified chunks…'); pollJobs(); }
+  else toast(d.error || 'Error');
+}
+
+async function submitModalCloud() {
+  const source_url = document.getElementById('mCloudUrl').value.trim();
+  const chunk_size_mb = parseInt(document.getElementById('mChunkMb').value || '16', 10);
+  const zstd_level = parseInt(document.getElementById('mZstd').value || '6', 10);
+  if (!source_url) return toast('Enter a source URL');
+  const r = await fetch('/api/cloud/submit', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ source_url, chunk_size_mb, zstd_level })
+  });
+  const d = await r.json();
+  if (d.ok) toast('Sent to free GitHub Actions cloud worker!');
+  else toast(d.error || 'Configure github.repo in config.toml first');
+}
+
+async function pauseJob(id) { await fetch(`/api/jobs/${id}/pause`, { method: 'POST' }); toast('Pausing…'); }
+async function resumeJob(id) { await fetch(`/api/jobs/${id}/resume`, { method: 'POST' }); toast('Resuming…'); }
+async function deleteJob(id) {
+  const r = await fetch(`/api/jobs/${id}`, { method: 'DELETE' });
+  if (r.ok) {
+    if (state.selectedId === id) closeInspector();
+    toast('Removed from list (file kept on disk)');
+    pollJobs();
+  } else {
+    toast('Could not remove item');
+  }
+}
+async function deleteSelectedFromDisk() {
+  const job = state.jobs.find(j => j.id === state.selectedId);
+  if (!job) return;
+  if (!confirm(`Permanently delete "${job.file_name}" from disk and remove from list?`)) return;
+  const r = await fetch(`/api/jobs/${job.id}?delete_file=true`, { method: 'DELETE' });
+  const d = await r.json();
+  closeInspector();
+  toast(d.deleted_file ? 'Deleted file from disk & cleared entry' : 'Removed from list');
+  pollJobs();
+}
+async function clearCompleted() {
+  const deleteFiles = !!document.getElementById('deleteFilesChk')?.checked;
+  if (deleteFiles && !confirm('Clear completed items AND permanently delete their files from disk?')) return;
+  const r = await fetch('/api/jobs/clear-completed', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ delete_files: deleteFiles })
+  });
+  const d = await r.json();
+  if (d.ok) {
+    if (state.selectedId && !state.jobs.some(j => j.id === state.selectedId && j.status !== 'completed' && j.status !== 'cancelled')) {
+      closeInspector();
+    }
+    toast(deleteFiles
+      ? `Cleared ${d.removed || 0} item(s) & deleted ${d.deleted_files || 0} file(s)`
+      : `Cleared ${d.removed || 0} completed item(s) — files kept on disk`);
+    pollJobs();
+  } else {
+    toast('Could not clear completed items');
+  }
+}
+async function openJobFolder(id) { await fetch(`/api/jobs/${id}/open-folder`, { method: 'POST' }); }
+async function openDownloadsDir() { await fetch('/api/open-downloads', { method: 'POST' }); }
+function toggleSelectedJob() {
+  const job = state.jobs.find(j => j.id === state.selectedId);
+  if (!job) return;
+  if (job.status === 'running') pauseJob(job.id); else resumeJob(job.id);
+}
+function openSelectedFolder() { if (state.selectedId) openJobFolder(state.selectedId); }
+
+function openBenchModal() { openModal('benchModal'); }
+async function runBench() {
+  const btn = document.getElementById('benchRunBtn');
+  const body = document.getElementById('benchBody');
+  btn.disabled = true; btn.textContent = 'Testing…';
+  body.textContent = 'Measuring latency (TTFB) & download speed across cloud endpoints…';
+  try {
+    const r = await fetch('/api/bench', { method: 'POST' });
+    const d = await r.json();
+    const results = d.results || [];
+    const maxMbps = Math.max(1, ...results.map(x => x.throughput_mbps || 0));
+    body.innerHTML = results.map(x => `
+      <div style="padding:9px 0;border-bottom:1px solid var(--border)">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <strong style="color:var(--text)">${esc(x.name)}</strong>
+          <span>${x.ok ? `<strong style="color:var(--emerald)">${x.throughput_mbps.toFixed(2)} Mbps</strong> · ${x.ttfb_ms} ms` : `<span style="color:var(--rose)">${esc(x.error || 'failed')}</span>`}</span>
+        </div>
+        ${x.ok ? `<div class="bench-bar"><div style="width:${Math.min(100, (x.throughput_mbps / maxMbps) * 100).toFixed(1)}%"></div></div>` : ''}
+      </div>
+    `).join('');
+    const best = results.find(x => x.ok);
+    if (best) {
+      document.getElementById('kpiBestServer').textContent = best.name;
+      document.getElementById('kpiBestSpeed').textContent = `${best.throughput_mbps.toFixed(1)} Mbps · ${best.ttfb_ms} ms`;
+    }
+  } finally {
+    btn.disabled = false; btn.textContent = 'Run Speed Test';
+  }
+}
+
+async function copyText(t) {
+  try { await navigator.clipboard.writeText(t); toast('Copied!'); } catch { toast(t); }
+}
+function copyExtPath() { copyText(state.extDir || 'extension'); }
+
+loadStatus();
+pollJobs();
+setInterval(pollJobs, 500);
+setInterval(loadStatus, 10000);
+</script>
+</body>
+</html>

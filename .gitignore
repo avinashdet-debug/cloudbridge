@@ -1,0 +1,8 @@
+/target
+/data
+*.cbstate.json
+*.part
+*.tmp
+config.toml
+jobs.json
+.env

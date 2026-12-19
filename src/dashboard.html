@@ -466,9 +466,9 @@
     <div class="ext-card" onclick="openModal('extModal')">
       <div class="ext-card-title">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="4"/><path d="M21.17 8H12M3.95 6.06 8.54 14M10.88 21.94 15.46 14"/></svg>
-        Chrome Extension
+        Browser Extensions
       </div>
-      <div class="ext-card-sub">Auto-capture browser downloads</div>
+      <div class="ext-card-sub">Chrome, Edge, Brave, Opera &amp; Firefox</div>
     </div>
     <button class="btn" style="width:100%;justify-content:center" onclick="openDownloadsDir()">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
@@ -485,7 +485,7 @@
   <div class="toolbar">
     <form class="quick-bar" onsubmit="quickDownload(event)">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-      <input id="quickUrl" placeholder="Paste any file URL and press Enter…" autocomplete="off" />
+      <input id="quickUrl" placeholder="Paste file URL &amp; press Enter…" autocomplete="off" />
       <button type="submit" class="btn btn-primary" style="padding:7px 13px">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 5v14M5 12h14"/></svg>
         Download
@@ -502,7 +502,7 @@
     </button>
     <button class="btn" onclick="openModal('extModal')">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="4"/></svg>
-      Extension
+      Extensions
     </button>
     <button class="btn" onclick="openSettingsModal()">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -517,7 +517,7 @@
         <div>
           <div class="kpi-label">Live Speed</div>
           <div class="kpi-val"><span id="kpiSpeed">0.00</span> <span style="font-size:13px;color:var(--muted);font-weight:500">Mbps</span></div>
-          <div class="kpi-sub" id="kpiSpeedSub">Idle · Ready for max throughput</div>
+          <div class="kpi-sub" id="kpiSpeedSub">Idle · Ready</div>
         </div>
         <div class="spark-wrap"><canvas id="speedCanvas"></canvas></div>
       </div>
@@ -545,23 +545,29 @@
     </div>
 
     <div class="table-card">
-      <div class="table-head-bar">
+      <div class="table-head-bar" style="gap:10px;flex-wrap:wrap">
         <div class="table-title">
           <span id="viewTitle">All Downloads</span>
           <span class="badge" id="viewCount">0</span>
+          <span class="badge" id="selCountBadge" style="display:none;background:rgba(56,189,248,0.2);color:#e0f2fe">0 selected</span>
         </div>
-        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
           <span style="font-size:11.5px;color:var(--dim)" id="dlPathLabel">Saving to Downloads\CloudBridge Downloads</span>
-          <label id="deleteFilesWrap" style="display:none;align-items:center;gap:5px;font-size:11px;color:var(--muted);cursor:pointer" title="When checked, Clear Completed will also permanently delete finished files from disk">
+          <button class="btn btn-icon" id="bulkResumeBtn" style="display:none;padding:5px 9px;font-size:11.5px" onclick="bulkAction('resume')" title="Resume selected downloads">▶ Resume</button>
+          <button class="btn btn-icon" id="bulkPauseBtn" style="display:none;padding:5px 9px;font-size:11.5px" onclick="bulkAction('pause')" title="Pause selected downloads">⏸ Pause</button>
+          <button class="btn btn-icon btn-danger" id="bulkDeleteBtn" style="display:none;padding:5px 9px;font-size:11.5px" onclick="bulkAction('delete')" title="Delete selected items">Delete Selected</button>
+          <label id="deleteFilesWrap" style="display:none;align-items:center;gap:5px;font-size:11px;color:var(--muted);cursor:pointer;margin-left:2px" title="When checked, Delete/Clear will also remove files from disk">
             <input type="checkbox" id="deleteFilesChk" /> Also delete files
           </label>
-          <button class="btn btn-icon btn-danger" id="clearCompletedBtn" style="display:none;padding:5px 10px;font-size:11.5px" onclick="clearCompleted()" title="Clear completed items from the list">Clear Completed</button>
+          <button class="btn btn-icon btn-danger" id="clearCompletedBtn" style="display:none;padding:5px 9px;font-size:11.5px" onclick="clearCompleted()" title="Clear completed items from the list">Clear Completed</button>
+          <button class="btn btn-icon btn-danger" id="clearAllBtn" style="display:none;padding:5px 9px;font-size:11.5px" onclick="clearAllJobs()" title="Clear all items from the list">Clear All</button>
         </div>
       </div>
       <div class="table-scroll">
         <table>
           <thead>
             <tr>
+              <th style="width:34px;padding-right:0"><input type="checkbox" id="selectAllChk" title="Select all visible downloads" onchange="toggleSelectAll(this.checked)" /></th>
               <th>File</th>
               <th>Size</th>
               <th>Progress</th>
@@ -578,10 +584,10 @@
             <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12m0 0-5-5m5 5 5-5"/><path d="M5 19h14"/></svg>
           </div>
           <h3>Ready for ultra-fast downloads</h3>
-          <p>Paste any URL above, click any download in Chrome with the CloudBridge extension, or run a quick 5 MB live test to see multi-segment acceleration.</p>
+          <p>Paste any URL above or click any download in Chrome, Edge, Brave, Opera, Vivaldi, or Firefox to pop up the CloudBridge Download File Info dialog.</p>
           <div class="empty-actions">
-            <button class="btn btn-primary" onclick="runDemoDownload()">Run 5 MB Demo Download</button>
-            <button class="btn" onclick="openModal('extModal')">Install Chrome Extension</button>
+            <button class="btn btn-primary" onclick="openModal('addModal')">+ Add Download</button>
+            <button class="btn" onclick="openModal('extModal')">Browser Extensions</button>
           </div>
         </div>
       </div>
@@ -801,6 +807,7 @@ const state = {
   jobs: [],
   filter: 'all',
   selectedId: null,
+  selectedIds: new Set(),
   extDir: '',
   speedHistory: new Array(48).fill(0),
 };
@@ -943,7 +950,7 @@ async function pollJobs() {
     document.getElementById('kpiSpeed').textContent = spd.toFixed(2);
     document.getElementById('kpiSpeedSub').textContent = sum.running_count > 0
       ? `Accelerating ${sum.running_count} transfer(s)`
-      : 'Idle · Ready for max throughput';
+      : 'Idle · Ready';
     document.getElementById('kpiThreads').textContent = sum.active_threads || 0;
     document.getElementById('kpiRunning').textContent = `${sum.running_count || 0} active downloads`;
     document.getElementById('kpiTotal').textContent = fmtBytes(sum.total_completed_bytes || 0);
@@ -974,16 +981,45 @@ function updateCounts() {
   document.getElementById('cnt-document').textContent = j.filter(x => x.category === 'document').length;
 
   const clearBtn = document.getElementById('clearCompletedBtn');
+  const clearAllBtn = document.getElementById('clearAllBtn');
   const delWrap = document.getElementById('deleteFilesWrap');
+  const dlLabel = document.getElementById('dlPathLabel');
+
+  // Drop stale checked IDs that no longer exist
+  const validIds = new Set(j.map(x => x.id));
+  for (const id of Array.from(state.selectedIds)) {
+    if (!validIds.has(id)) state.selectedIds.delete(id);
+  }
+  const selCnt = state.selectedIds.size;
+  const selBadge = document.getElementById('selCountBadge');
+  if (selBadge) {
+    selBadge.style.display = selCnt > 0 ? 'inline-flex' : 'none';
+    selBadge.textContent = `${selCnt} selected`;
+  }
+  const showBulk = selCnt > 0;
+  document.getElementById('bulkResumeBtn').style.display = showBulk ? 'inline-flex' : 'none';
+  document.getElementById('bulkPauseBtn').style.display = showBulk ? 'inline-flex' : 'none';
+  document.getElementById('bulkDeleteBtn').style.display = showBulk ? 'inline-flex' : 'none';
+
   if (clearBtn) {
     if (finishedCnt > 0) {
       clearBtn.style.display = 'inline-flex';
       clearBtn.textContent = `Clear Completed (${finishedCnt})`;
-      if (delWrap) delWrap.style.display = 'inline-flex';
     } else {
       clearBtn.style.display = 'none';
-      if (delWrap) { delWrap.style.display = 'none'; document.getElementById('deleteFilesChk').checked = false; }
     }
+  }
+  if (clearAllBtn) {
+    clearAllBtn.style.display = j.length > 0 ? 'inline-flex' : 'none';
+    clearAllBtn.textContent = `Clear All (${j.length})`;
+  }
+  if (delWrap) {
+    const showDelChk = finishedCnt > 0 || j.length > 0;
+    delWrap.style.display = showDelChk ? 'inline-flex' : 'none';
+    if (!showDelChk) document.getElementById('deleteFilesChk').checked = false;
+  }
+  if (dlLabel) {
+    dlLabel.style.display = (j.length > 0) ? 'none' : 'inline';
   }
 }
 
@@ -1005,15 +1041,24 @@ function renderJobs() {
   const tbody = document.getElementById('jobRows');
   const empty = document.getElementById('emptyState');
 
+  const chkAll = document.getElementById('selectAllChk');
   if (!list.length) {
     if (tbody.innerHTML !== '') tbody.innerHTML = '';
     tbody.dataset.lastHtml = '';
+    if (chkAll) { chkAll.checked = false; chkAll.indeterminate = false; }
     empty.style.display = 'flex';
     return;
   }
   empty.style.display = 'none';
+  if (chkAll) {
+    const allChecked = list.every(j => state.selectedIds.has(j.id));
+    const someChecked = list.some(j => state.selectedIds.has(j.id));
+    chkAll.checked = allChecked;
+    chkAll.indeterminate = someChecked && !allChecked;
+  }
 
   const rowsHtml = list.map(j => {
+    const checked = state.selectedIds.has(j.id) ? 'checked' : '';
     const pct = Math.min(100, Math.max(0, j.progress_pct || 0));
     const fillCls = j.status === 'completed' ? 'done' : j.status === 'paused' ? 'paused' : (j.status === 'failed' || j.status === 'cancelled') ? 'failed' : '';
     const srcCls = j.source === 'chrome' ? 'chrome' : j.source === 'cloud' ? 'cloud' : '';
@@ -1027,6 +1072,9 @@ function renderJobs() {
 
     return `
       <tr class="${selCls}" onclick="selectJob('${j.id}')">
+        <td style="width:34px;padding-right:0" onclick="event.stopPropagation()">
+          <input type="checkbox" ${checked} onchange="toggleRowSelect('${j.id}', this.checked)" title="Select ${esc(j.file_name)}" />
+        </td>
         <td>
           <div class="file-cell">
             <div class="cat-icon cat-${esc(j.category)}">${catSvg(j.category)}</div>
@@ -1171,10 +1219,6 @@ async function startDirect(url, output_name, concurrency) {
   }
 }
 
-async function runDemoDownload() {
-  await startDirect('https://speed.cloudflare.com/__down?bytes=5242880', 'CloudBridge_Demo_5MB.bin', 6);
-}
-
 async function probeUrl() {
   const url = document.getElementById('mUrl').value.trim();
   if (!url) return;
@@ -1302,6 +1346,60 @@ async function submitModalCloud() {
 
 async function pauseJob(id) { await fetch(`/api/jobs/${id}/pause`, { method: 'POST' }); toast('Pausing…'); }
 async function resumeJob(id) { await fetch(`/api/jobs/${id}/resume`, { method: 'POST' }); toast('Resuming…'); }
+function toggleRowSelect(id, checked) {
+  if (checked) state.selectedIds.add(id); else state.selectedIds.delete(id);
+  updateCounts();
+  renderJobs();
+}
+function toggleSelectAll(checked) {
+  const list = filteredJobs();
+  list.forEach(j => { if (checked) state.selectedIds.add(j.id); else state.selectedIds.delete(j.id); });
+  updateCounts();
+  renderJobs();
+}
+async function bulkAction(action) {
+  const ids = Array.from(state.selectedIds);
+  if (!ids.length) return;
+  const deleteFiles = !!document.getElementById('deleteFilesChk')?.checked;
+  if (action === 'delete' && deleteFiles && !confirm(`Permanently delete ${ids.length} selected file(s) from disk?`)) return;
+  const r = await fetch('/api/jobs/bulk', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, ids, delete_files: deleteFiles })
+  });
+  const d = await r.json();
+  if (d.ok) {
+    if (action === 'delete') {
+      state.selectedIds.clear();
+      if (state.selectedId && ids.includes(state.selectedId)) closeInspector();
+      toast(deleteFiles ? `Deleted ${d.affected} item(s) & ${d.deleted_files || 0} file(s)` : `Removed ${d.affected} selected item(s)`);
+    } else if (action === 'pause') {
+      toast(`Paused ${d.affected} download(s)`);
+    } else if (action === 'resume') {
+      toast(`Resumed ${d.affected} download(s)`);
+    }
+    pollJobs();
+  }
+}
+async function clearAllJobs() {
+  const deleteFiles = !!document.getElementById('deleteFilesChk')?.checked;
+  const msg = deleteFiles
+    ? 'Cancel & clear ALL downloads AND permanently delete their files from disk?'
+    : 'Cancel & clear ALL items from the list? (Files stay safe on disk)';
+  if (!confirm(msg)) return;
+  const r = await fetch('/api/jobs/clear-all', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ delete_files: deleteFiles })
+  });
+  const d = await r.json();
+  if (d.ok) {
+    state.selectedIds.clear();
+    closeInspector();
+    toast(deleteFiles
+      ? `Cleared ${d.removed || 0} item(s) & deleted ${d.deleted_files || 0} file(s)`
+      : `Cleared all ${d.removed || 0} item(s) — files kept on disk`);
+    pollJobs();
+  }
+}
 async function deleteJob(id) {
   const r = await fetch(`/api/jobs/${id}`, { method: 'DELETE' });
   if (r.ok) {

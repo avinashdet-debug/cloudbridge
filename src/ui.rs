@@ -174,6 +174,14 @@ struct ClearCompletedReq {
 }
 
 #[derive(Debug, Deserialize)]
+struct BulkJobsReq {
+    action: String, // "pause" | "resume" | "delete"
+    ids: Vec<String>,
+    #[serde(default)]
+    delete_files: bool,
+}
+
+#[derive(Debug, Deserialize)]
 struct VerifyReq {
     expected_sha256: Option<String>,
 }
@@ -225,6 +233,8 @@ pub async fn serve_ui(
         .route("/api/cloud/jobs", get(api_cloud_jobs))
         .route("/api/jobs", get(api_jobs))
         .route("/api/jobs/clear-completed", post(api_jobs_clear_completed))
+        .route("/api/jobs/clear-all", post(api_jobs_clear_all))
+        .route("/api/jobs/bulk", post(api_jobs_bulk))
         .route("/api/jobs/{id}/pause", post(api_job_pause))
         .route("/api/jobs/{id}/resume", post(api_job_resume))
         .route("/api/jobs/{id}/verify", post(api_job_verify))
@@ -1687,6 +1697,154 @@ async fn api_jobs_clear_completed(
     (
         StatusCode::OK,
         Json(serde_json::json!({ "ok": true, "removed": removed, "deleted_files": deleted_files })),
+    )
+}
+
+async fn api_jobs_clear_all(
+    State(state): State<UiState>,
+    body: Option<Json<ClearCompletedReq>>,
+) -> impl IntoResponse {
+    let delete_files = body.map(|b| b.delete_files).unwrap_or(false);
+    let all_ids: Vec<String> = {
+        let list = state.jobs.read().await;
+        list.iter().map(|j| j.id.clone()).collect()
+    };
+    {
+        let handles = state.handles.read().await;
+        for id in &all_ids {
+            if let Some(h) = handles.get(id) {
+                h.cancelled.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+    let paths: Vec<String> = {
+        let mut jobs = state.jobs.write().await;
+        let p = if delete_files {
+            jobs.iter().map(|j| j.save_path.clone()).collect()
+        } else {
+            Vec::new()
+        };
+        jobs.clear();
+        p
+    };
+    state.session_headers.write().await.clear();
+    let mut deleted_files = 0usize;
+    for sp in paths {
+        let p = PathBuf::from(&sp);
+        if p.is_file() && std::fs::remove_file(&p).is_ok() {
+            deleted_files += 1;
+        }
+        let _ = std::fs::remove_file(format!("{}.part", sp));
+        let _ = std::fs::remove_file(format!("{}.cbstate.json", sp));
+    }
+    persist_jobs(&state).await;
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "ok": true, "removed": all_ids.len(), "deleted_files": deleted_files })),
+    )
+}
+
+async fn api_jobs_bulk(
+    State(state): State<UiState>,
+    Json(req): Json<BulkJobsReq>,
+) -> impl IntoResponse {
+    let mut affected = 0usize;
+    let mut deleted_files = 0usize;
+    match req.action.as_str() {
+        "pause" => {
+            let handles = state.handles.read().await;
+            for id in &req.ids {
+                if let Some(h) = handles.get(id) {
+                    h.paused.store(true, Ordering::Relaxed);
+                    affected += 1;
+                }
+            }
+        }
+        "resume" => {
+            for id in &req.ids {
+                let maybe_job = {
+                    let list = state.jobs.read().await;
+                    list.iter().find(|j| j.id == *id).cloned()
+                };
+                if let Some(job) = maybe_job {
+                    if job.kind == "direct" && job.status != "running" && job.status != "completed" {
+                        let headers = state
+                            .session_headers
+                            .read()
+                            .await
+                            .get(&job.id)
+                            .cloned()
+                            .unwrap_or_default();
+                        spawn_direct_job(
+                            state.clone(),
+                            job.id,
+                            job.target,
+                            Some(job.file_name),
+                            job.concurrency.clamp(1, 32),
+                            job.auto_tune,
+                            job.mirrors,
+                            job.expected_sha256,
+                            headers,
+                            job.source,
+                        )
+                        .await;
+                        affected += 1;
+                    }
+                }
+            }
+        }
+        "delete" => {
+            {
+                let handles = state.handles.read().await;
+                for id in &req.ids {
+                    if let Some(h) = handles.get(id) {
+                        h.cancelled.store(true, Ordering::Relaxed);
+                    }
+                }
+            }
+            let id_set: std::collections::HashSet<&str> =
+                req.ids.iter().map(String::as_str).collect();
+            let paths: Vec<String> = {
+                let mut jobs = state.jobs.write().await;
+                let before = jobs.len();
+                let p = if req.delete_files {
+                    jobs.iter()
+                        .filter(|j| id_set.contains(j.id.as_str()))
+                        .map(|j| j.save_path.clone())
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                jobs.retain(|j| !id_set.contains(j.id.as_str()));
+                affected = before.saturating_sub(jobs.len());
+                p
+            };
+            {
+                let mut sh = state.session_headers.write().await;
+                for id in &req.ids {
+                    sh.remove(id);
+                }
+            }
+            for sp in paths {
+                let p = PathBuf::from(&sp);
+                if p.is_file() && std::fs::remove_file(&p).is_ok() {
+                    deleted_files += 1;
+                }
+                let _ = std::fs::remove_file(format!("{}.part", sp));
+                let _ = std::fs::remove_file(format!("{}.cbstate.json", sp));
+            }
+            persist_jobs(&state).await;
+        }
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "ok": false, "error": "unknown bulk action" })),
+            );
+        }
+    }
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "ok": true, "affected": affected, "deleted_files": deleted_files })),
     )
 }
 

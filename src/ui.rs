@@ -2464,7 +2464,7 @@ async fn api_job_pause(
     Path(id): Path<String>,
 ) -> impl IntoResponse {
     if let Some(h) = state.handles.read().await.get(&id) {
-        h.paused.store(true, Ordering::Relaxed);
+        h.pause();
         return (StatusCode::OK, Json(serde_json::json!({ "ok": true })));
     }
     (
@@ -2593,7 +2593,7 @@ async fn api_job_delete(
     Query(q): Query<DeleteJobQuery>,
 ) -> impl IntoResponse {
     if let Some(h) = state.handles.read().await.get(&id) {
-        h.cancelled.store(true, Ordering::Relaxed);
+        h.cancel();
     }
     let removed = {
         let mut jobs = state.jobs.write().await;
@@ -2961,7 +2961,7 @@ async fn api_jobs_pause_all(State(state): State<UiState>) -> impl IntoResponse {
     let mut paused = 0usize;
     let handles = state.handles.read().await;
     for h in handles.values() {
-        h.paused.store(true, Ordering::Relaxed);
+        h.pause();
         paused += 1;
     }
     (StatusCode::OK, Json(serde_json::json!({ "ok": true, "paused": paused })))
@@ -3070,7 +3070,7 @@ async fn api_jobs_clear_all(
         let handles = state.handles.read().await;
         for id in &all_ids {
             if let Some(h) = handles.get(id) {
-                h.cancelled.store(true, Ordering::Relaxed);
+                h.cancel();
             }
         }
     }
@@ -3114,7 +3114,7 @@ async fn api_jobs_bulk(
             let handles = state.handles.read().await;
             for id in &req.ids {
                 if let Some(h) = handles.get(id) {
-                    h.paused.store(true, Ordering::Relaxed);
+                    h.pause();
                     affected += 1;
                 }
             }
@@ -3164,7 +3164,7 @@ async fn api_jobs_bulk(
                 let handles = state.handles.read().await;
                 for id in &req.ids {
                     if let Some(h) = handles.get(id) {
-                        h.cancelled.store(true, Ordering::Relaxed);
+                        h.cancel();
                     }
                 }
             }

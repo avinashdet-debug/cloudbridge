@@ -361,8 +361,9 @@ pub struct ProgressHandle {
     pub chunks_done: Arc<AtomicUsize>,
     pub chunks_total: Arc<AtomicUsize>,
     pub active_threads_target: Arc<AtomicUsize>,
-    pub paused: Arc<AtomicBool>,
-    pub cancelled: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+    cancelled: Arc<AtomicBool>,
+    control: Arc<tokio::sync::Notify>,
     pub file_name: Arc<RwLock<String>>,
     pub save_path: Arc<RwLock<String>>,
     pub tuning_note: Arc<RwLock<String>>,
@@ -384,6 +385,7 @@ impl ProgressHandle {
             chunks_done: Arc::new(AtomicUsize::new(0)),
             chunks_total: Arc::new(AtomicUsize::new(0)),
             active_threads_target: Arc::new(AtomicUsize::new(4)),
+            control: Arc::new(tokio::sync::Notify::new()),
             paused: Arc::new(AtomicBool::new(false)),
             cancelled: Arc::new(AtomicBool::new(false)),
             file_name: Arc::new(RwLock::new(String::new())),
@@ -394,12 +396,39 @@ impl ProgressHandle {
         }
     }
 
+    pub fn pause(&self) {
+        self.paused.store(true, Ordering::Release);
+        self.control.notify_waiters();
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        self.control.notify_waiters();
+    }
+
+    // Register first so a pause between the flag check and await cannot be lost.
+    async fn interrupted(handle: Option<&Self>) -> &'static str {
+        let Some(handle) = handle else {
+            return std::future::pending().await;
+        };
+        loop {
+            let notified = handle.control.notified();
+            if handle.is_cancelled() {
+                return CANCELLED_SENTINEL;
+            }
+            if handle.is_paused() {
+                return PAUSED_SENTINEL;
+            }
+            notified.await;
+        }
+    }
+
     pub fn is_paused(&self) -> bool {
-        self.paused.load(Ordering::Relaxed)
+        self.paused.load(Ordering::Acquire)
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Relaxed)
+        self.cancelled.load(Ordering::Acquire)
     }
 
     pub fn set_tuning_note(&self, note: &str) {
@@ -514,6 +543,29 @@ fn clean_strong_etag(raw: &str) -> Option<String> {
     }
 }
 
+// An ETag belongs to one resource. Never send the primary validator to a mirror.
+fn download_request(req: RequestBuilder, etag: Option<&str>) -> RequestBuilder {
+    let req = req.header(reqwest::header::ACCEPT_ENCODING, "identity");
+    match etag {
+        Some(tag) => req.header(reqwest::header::IF_MATCH, format!("\"{tag}\"")),
+        None => req,
+    }
+}
+
+fn check_version(response: &reqwest::Response, expected: Option<&str>) -> Result<()> {
+    if let Some(expected) = expected {
+        let changed = response.status().is_success()
+            && response.headers().get(reqwest::header::ETAG).is_some_and(|value| {
+                value.to_str().ok().and_then(clean_strong_etag).as_deref() != Some(expected)
+            });
+        anyhow::ensure!(
+            !changed && response.status() != reqwest::StatusCode::PRECONDITION_FAILED,
+            "The source file changed during download. Retry to fetch the new version."
+        );
+    }
+    Ok(())
+}
+
 pub async fn probe_remote(
     client: &Client,
     url: &str,
@@ -544,7 +596,7 @@ async fn probe_url(client: &Client, url: &str, headers: &RequestHeaders) -> Resu
         etag: None,
     };
 
-    let head_req = headers.apply(client.head(url).timeout(Duration::from_secs(10)));
+    let head_req = headers.apply(client.head(url).header(reqwest::header::ACCEPT_ENCODING, "identity").timeout(Duration::from_secs(10)));
     if let Ok(resp) = head_req.send().await {
         if resp.status().is_success() {
             if let Some(et) = resp
@@ -595,6 +647,7 @@ async fn probe_url(client: &Client, url: &str, headers: &RequestHeaders) -> Resu
         let range_req = headers.apply(
             client
                 .get(url)
+                .header(reqwest::header::ACCEPT_ENCODING, "identity")
                 .header(RANGE, "bytes=0-0")
                 .timeout(Duration::from_secs(10)),
         );
@@ -609,16 +662,13 @@ async fn probe_url(client: &Client, url: &str, headers: &RequestHeaders) -> Resu
                 }
             }
             if resp.status() == reqwest::StatusCode::PARTIAL_CONTENT {
-                info.accept_ranges = true;
-                if let Some(cr) = resp
-                    .headers()
-                    .get("content-range")
-                    .and_then(|v| v.to_str().ok())
-                {
-                    if let Some(total_str) = cr.split('/').nth(1) {
-                        if let Ok(total) = total_str.trim().parse::<u64>() {
-                            info.total_size = Some(total);
-                        }
+                if let Some((0, 0, total)) = response_range(&resp) {
+                    info.accept_ranges = true;
+                    info.total_size = Some(total);
+                    if let Some(tag) = resp.headers().get(reqwest::header::ETAG)
+                        .and_then(|v| v.to_str().ok()).and_then(clean_strong_etag)
+                    {
+                        info.etag = Some(tag);
                     }
                 }
             } else if resp.status().is_success() && info.total_size.is_none() {
@@ -698,7 +748,7 @@ fn write_all_at(file: &File, mut buf: &[u8], mut offset: u64) -> std::io::Result
     Ok(())
 }
 
-fn save_range_state(state_path: &Path, url: &str, etag: &Option<String>, total_size: u64, slices: &[Arc<ActiveSlice>]) {
+fn save_range_state(state_path: &Path, url: &str, etag: &Option<String>, total_size: u64, slices: &[Arc<ActiveSlice>]) -> Result<()> {
     let persisted = RangeState {
         etag: etag.clone(),
         url: url.to_string(),
@@ -713,9 +763,8 @@ fn save_range_state(state_path: &Path, url: &str, etag: &Option<String>, total_s
             })
             .collect(),
     };
-    if let Ok(json) = serde_json::to_string(&persisted) {
-        let _ = crate::manifest::write_atomic(state_path, json.as_bytes());
-    }
+    crate::manifest::write_atomic(state_path, &serde_json::to_vec(&persisted)?)
+        .context("Could not save download checkpoint")
 }
 
 /// Syncs slice snapshots AND computes mathematically exact `done_bytes` from slice sums
@@ -802,7 +851,13 @@ pub async fn download_direct(
         anyhow::ensure!(is_valid_sha256(hash),
             "Expected SHA-256 must contain 64 hexadecimal digits");
     }
-    let probe = probe_url(client, url, &opts.headers).await?;
+    let interrupted = ProgressHandle::interrupted(progress.as_ref());
+    tokio::pin!(interrupted);
+    let probe = tokio::select! {
+        biased;
+        reason = &mut interrupted => anyhow::bail!("{}", reason),
+        result = probe_url(client, url, &opts.headers) => result?,
+    };
 
     let mut sources = vec![url.to_string()];
     for m in &opts.mirrors {
@@ -923,6 +978,9 @@ pub async fn download_direct(
             v
         };
 
+        // Persist the new layout before any worker can write. In particular,
+        // a crash must not leave a previous single-stream checkpoint in use.
+        save_range_state(&state_path, url, &probe.etag, total_size, &slices_vec)?;
         let initial_done_slices = slices_vec.iter().filter(|s| s.is_done()).count();
         let initial_bytes: u64 = slices_vec.iter().map(|s| s.completed_bytes()).sum();
         if let Some(ref p) = progress {
@@ -937,7 +995,7 @@ pub async fn download_direct(
                 .open(&part_path)?,
         );
         let shared_slices = Arc::new(Mutex::new(slices_vec));
-        let stop_bg = Arc::new(AtomicBool::new(false));
+        let (stop_bg, mut bg_stop) = tokio::sync::oneshot::channel::<()>();
         let active_target = Arc::new(AtomicUsize::new(initial_target));
         let final_tuning_note = Arc::new(RwLock::new(if opts.auto_tune {
             format!("Auto {} thr", initial_target)
@@ -956,7 +1014,6 @@ pub async fn download_direct(
         let bg_state_path = state_path.clone();
         let bg_url = url.to_string();
         let bg_etag = probe.etag.clone();
-        let bg_stop = stop_bg.clone();
         let bg_prog = progress.clone();
         let bg_target = active_target.clone();
         let bg_note = final_tuning_note.clone();
@@ -977,8 +1034,12 @@ pub async fn download_direct(
             let mut hedge_tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
             let steps = [4usize, 8, 16, 24, 32];
 
-            while !bg_stop.load(Ordering::Relaxed) {
-                tick.tick().await;
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = &mut bg_stop => break,
+                    _ = tick.tick() => {}
+                }
                 let guard = bg_slices.lock().await;
                 let cur_bytes = if let Some(ref p) = bg_prog {
                     sync_progress_slices(p, &guard)
@@ -987,7 +1048,7 @@ pub async fn download_direct(
                 };
 
                 if last_flush.elapsed() >= Duration::from_millis(1200) {
-                    save_range_state(&bg_state_path, &bg_url, &bg_etag, total_size, &guard);
+                    let _ = save_range_state(&bg_state_path, &bg_url, &bg_etag, total_size, &guard);
                     last_flush = Instant::now();
                 }
 
@@ -1031,6 +1092,7 @@ pub async fn download_direct(
                                         0
                                     };
                                     let h_url = bg_sources[best_m].clone();
+                                    let h_tag = if best_m == 0 { bg_etag.clone() } else { None };
                                     let h_client = bg_client.clone();
                                     let h_hdrs = bg_headers.clone();
                                     let h_file = bg_file.clone();
@@ -1044,7 +1106,8 @@ pub async fn download_direct(
                                                 .header(RANGE, format!("bytes={}-{}", hedge_start, hedge_end))
                                                 .timeout(Duration::from_secs(15)),
                                         );
-                                        let Ok(resp) = req.send().await else { return };
+                                        let Ok(resp) = download_request(req, h_tag.as_deref()).send().await else { return };
+                                        if check_version(&resp, h_tag.as_deref()).is_err() { return; }
                                         if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT
                                             || response_range(&resp) != Some((hedge_start, hedge_end, total_size))
                                         {
@@ -1134,6 +1197,7 @@ pub async fn download_direct(
             }
             for h in hedge_tasks {
                 h.abort();
+                let _ = h.await;
             }
         });
 
@@ -1149,6 +1213,7 @@ pub async fn download_direct(
             let limiter = limiter.clone();
             let job_limiter = job_limiter.clone();
             let req_headers = req_headers.clone();
+            let primary_etag = probe.etag.clone();
 
             join_set.spawn(async move {
                 loop {
@@ -1205,8 +1270,11 @@ pub async fn download_direct(
                                     }
                                 }
                             }
-                            if let Some((victim, rem)) = best {
-                                if guard.len() < 32 {
+                            if let Some((victim, _)) = best {
+                                // Keep the split boundary consistent with writes and hedges.
+                                let _write = victim.write_lock.lock().await;
+                                let rem = victim.remaining();
+                                if guard.len() < 32 && rem >= MIN_SPLIT_BYTES {
                                     let v_cur = victim.cursor.load(Ordering::Acquire);
                                     let v_end = victim.end.load(Ordering::Acquire);
                                     let mid = v_cur + (rem / 2);
@@ -1281,7 +1349,12 @@ pub async fn download_direct(
                         slice.set_status("active");
                         let req = req_headers
                             .apply(client.get(target_url).header(RANGE, format!("bytes={}-{}", start_cur, end_now)));
-                        match req.send().await {
+                        let expected = if mirror_idx == 0 { primary_etag.as_deref() } else { None };
+                        let response = download_request(req, expected).send().await;
+                        if let Ok(resp) = &response {
+                            check_version(resp, expected)?;
+                        }
+                        match response {
                             Ok(resp)
                                 if (resp.status() == reqwest::StatusCode::PARTIAL_CONTENT
                                     && response_range(&resp) == Some((start_cur, end_now, total_size)))
@@ -1472,10 +1545,26 @@ pub async fn download_direct(
         let mut cancelled_hit = false;
         let mut first_err: Option<anyhow::Error> = None;
 
-        while let Some(res) = join_set.join_next().await {
+        loop {
+            let res = tokio::select! {
+                biased;
+                reason = &mut interrupted => {
+                    cancelled_hit = reason == CANCELLED_SENTINEL;
+                    paused_hit = !cancelled_hit;
+                    break;
+                }
+                res = join_set.join_next() => res,
+            };
             match res {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => {
+                None => break,
+                Some(Ok(Ok(()))) => {
+                    // Do not wait for idle workers to wake up after the final byte.
+                    if shared_slices.lock().await.iter().all(|s| s.get_status() == "done") {
+                        break;
+                    }
+                    continue;
+                }
+                Some(Ok(Err(e))) => {
                     let s = e.to_string();
                     if s.contains(CANCELLED_SENTINEL) {
                         cancelled_hit = true;
@@ -1485,16 +1574,17 @@ pub async fn download_direct(
                         first_err = Some(e);
                     }
                 }
-                Err(e) => {
-                    if first_err.is_none() {
-                        first_err = Some(anyhow::anyhow!("download worker panicked: {}", e));
-                    }
+                Some(Err(e)) => {
+                    first_err = Some(anyhow::anyhow!("download worker panicked: {}", e));
                 }
             }
+            // A failed worker can leave pending ranges that gated workers cannot claim.
+            break;
         }
 
-        stop_bg.store(true, Ordering::Relaxed);
-        let _ = bg_handle.await;
+        let _ = stop_bg.send(());
+        join_set.shutdown().await;
+        bg_handle.await.context("download progress task failed")?;
 
         let final_slices = shared_slices.lock().await;
         let final_done_bytes = if let Some(ref p) = progress {
@@ -1510,11 +1600,11 @@ pub async fn download_direct(
             anyhow::bail!("{}", CANCELLED_SENTINEL);
         }
         if paused_hit {
-            save_range_state(&state_path, url, &probe.etag, total_size, &final_slices);
+            save_range_state(&state_path, url, &probe.etag, total_size, &final_slices)?;
             anyhow::bail!("{}", PAUSED_SENTINEL);
         }
         if let Some(err) = first_err {
-            save_range_state(&state_path, url, &probe.etag, total_size, &final_slices);
+            save_range_state(&state_path, url, &probe.etag, total_size, &final_slices)?;
             return Err(err);
         }
 
@@ -1623,7 +1713,22 @@ pub async fn download_direct(
         if existing_len > 0 && probe.accept_ranges {
             req = req.header(RANGE, format!("bytes={}-", existing_len));
         }
-        match req.send().await {
+        let expected = if target_url == url { probe.etag.as_deref() } else { None };
+        let req = download_request(req, expected);
+        let response = tokio::select! {
+            biased;
+            reason = &mut interrupted => {
+                if reason == CANCELLED_SENTINEL {
+                    cancel_stream();
+                }
+                anyhow::bail!("{}", reason);
+            }
+            response = req.send() => response,
+        };
+        if let Ok(resp) = &response {
+            check_version(resp, expected)?;
+        }
+        match response {
             Ok(resp) if matches!(resp.status(), reqwest::StatusCode::OK | reqwest::StatusCode::PARTIAL_CONTENT) => {
                 let append = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
                 if append {
@@ -1645,19 +1750,21 @@ pub async fn download_direct(
                     .open(&part_path)?;
                 let mut stream = resp.bytes_stream();
                 let mut stream_err: Option<anyhow::Error> = None;
-                while let Some(item) = stream.next().await {
-                    if let Some(ref p) = progress {
-                        if p.is_cancelled() {
+                loop {
+                    let item = tokio::select! {
+                        biased;
+                        reason = &mut interrupted => {
                             drop(file);
-                            cancel_stream();
-                            anyhow::bail!("{}", CANCELLED_SENTINEL);
+                            if reason == CANCELLED_SENTINEL {
+                                cancel_stream();
+                            } else if let Some(ref p) = progress {
+                                p.set_segment_status(0, "paused", Some(existing_len), Some(attempt));
+                            }
+                            anyhow::bail!("{}", reason);
                         }
-                        if p.is_paused() {
-                            let _ = file.flush();
-                            p.set_segment_status(0, "paused", Some(existing_len), Some(attempt));
-                            anyhow::bail!("{}", PAUSED_SENTINEL);
-                        }
-                    }
+                        item = stream.next() => item,
+                    };
+                    let Some(item) = item else { break };
                     match item {
                         Ok(chunk) => {
                             file.write_all(&chunk)?;
@@ -2172,6 +2279,72 @@ mod tests {
         state.slices[0].start = 5;
         state.slices[0].cursor = 11;
         assert!(!state.covers_file(10));
+    }
+
+    #[tokio::test]
+    async fn stalled_transfers_respond_to_pause_and_cancel() {
+        use axum::body::Bytes;
+        use tokio::time::timeout;
+
+        let requested = Arc::new(tokio::sync::Notify::new());
+        let signal = requested.clone();
+        let app = Router::new().route("/slow.bin", get(move |req: Request| {
+            let signal = signal.clone();
+            async move {
+                let size = 16 * 1024 * 1024;
+                if req.method() == axum::http::Method::HEAD {
+                    return Response::builder()
+                        .header(header::CONTENT_LENGTH, size)
+                        .header(header::ACCEPT_RANGES, "bytes")
+                        .body(Body::empty()).unwrap();
+                }
+                let mut response = Response::builder();
+                if let Some(range) = req.headers().get(header::RANGE) {
+                    let range = range.to_str().unwrap().trim_start_matches("bytes=");
+                    response = response.status(206)
+                        .header(header::CONTENT_RANGE, format!("bytes {range}/{size}"));
+                }
+                signal.notify_one();
+                let stalled = futures_util::stream::pending::<std::io::Result<Bytes>>();
+                response.body(Body::from_stream(stalled)).unwrap()
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/slow.bin", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let root = std::env::temp_dir().join(format!("cb-stall-{}", uuid::Uuid::new_v4()));
+        let client = build_http_client().unwrap();
+        for concurrency in [1, 16] {
+            for cancel in [false, true] {
+                let directory = root.join(format!("{concurrency}-{cancel}"));
+                let progress = ProgressHandle::new();
+                let options = DownloadOptions { concurrency, ..Default::default() };
+                let transfer = download_direct(&client, &url, &directory, &options, Some(progress.clone()));
+                tokio::pin!(transfer);
+                tokio::select! {
+                    result = &mut transfer => panic!("transfer exited early: {result:?}"),
+                    _ = requested.notified() => {}
+                    _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("no request"),
+                }
+                // Ignore notifications from previous parallel requests.
+                let checkpoint = directory.join("slow.bin.cbstate.json");
+                while !checkpoint.exists() {
+                    tokio::select! {
+                        result = &mut transfer => panic!("transfer exited early: {result:?}"),
+                        _ = requested.notified() => {}
+                        _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("no checkpoint"),
+                    }
+                }
+                if cancel { progress.cancel(); } else { progress.pause(); }
+                let error = timeout(Duration::from_secs(2), transfer).await.unwrap().unwrap_err();
+                assert_eq!(error.to_string(), if cancel { CANCELLED_SENTINEL } else { PAUSED_SENTINEL });
+                assert_eq!(checkpoint.exists(), !cancel);
+                assert!(!directory.join("slow.bin").exists());
+                if cancel { assert!(!directory.join("slow.bin.part").exists()); }
+            }
+        }
+        server.abort();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

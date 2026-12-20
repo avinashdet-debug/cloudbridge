@@ -139,6 +139,7 @@ CloudBridge also ships a full CLI for automation, cloud workers, LAN sharing, an
 cloudbridge init                                          # Create default config.toml
 cloudbridge bench                                         # Benchmark cloud & CDN endpoints
 cloudbridge fetch <url> --concurrency 16                  # Parallel range download with resume
+cloudbridge fetch <url> --sha256 <64-hex-digits>          # Check the publisher's SHA-256 before saving
 cloudbridge pull <manifest_url_or_path> [--lan-peer URL]  # Pull verified zstd chunks (cache -> LAN -> cloud)
 cloudbridge pack <file> --out <dir> --zstd-level 6        # Compress & split into SHA-256 chunks
 cloudbridge unpack <manifest.json> --out <dir>            # Offline verify & reassemble from USB/folder
@@ -149,6 +150,22 @@ cloudbridge cloud-submit <url> [--extract-subpath path/]  # Dispatch GitHub Acti
 cloudbridge cloud-status                                  # Inspect cloud worker runs & releases
 cloudbridge ui [--port 8787] [--no-open]                  # Start local desktop UI server
 ```
+
+### Measuring direct downloads
+
+Build with `cargo build --release --locked`. On Windows, use Python 3.11 or later to run
+`python tests/transfer_benchmark.py target/release/cloudbridge.exe --rounds 3`.
+For a comparison, pass two executable paths before `--rounds`. The script alternates
+their order, downloads 100 MB, 1 GB and 5 GB files from a local byte-range server,
+and checks every byte with SHA-256. It needs about 6 GB of free temporary space.
+Use `--sizes 100` for a shorter check.
+
+Elapsed time includes CLI startup, transfer and finalization. The independent hash
+check runs after the timer stops. Results measure local HTTP and disk performance.
+Internet transfer speeds depend on the remote server and network.
+
+Run `python tests/download_smoke.py` to exercise interrupted transfers, failed
+workers, changing files, range validation and checksum mismatches.
 
 ---
 

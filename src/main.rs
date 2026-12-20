@@ -61,6 +61,9 @@ enum Commands {
         name: Option<String>,
         #[arg(short, long)]
         concurrency: Option<usize>,
+        /// Verify this SHA-256 before replacing the destination, even for large files.
+        #[arg(long)]
+        sha256: Option<String>,
     },
     /// Pull a cloud-prepared manifest.json (dedup cache -> optional LAN peer -> cloud)
     Pull {
@@ -174,6 +177,7 @@ async fn main() -> Result<()> {
             out,
             name,
             concurrency,
+            sha256,
         } => {
             let client = build_http_client()?;
             let out_dir = out.unwrap_or_else(|| cfg.download_dir.clone());
@@ -184,6 +188,7 @@ async fn main() -> Result<()> {
                 retry_backoff_secs: cfg.retry_backoff_secs,
                 lan_peer_url: None,
                 output_name: name,
+                expected_sha256: sha256,
                 ..Default::default()
             };
             println!("Downloading {} -> {}", url, out_dir.display());

@@ -10,6 +10,8 @@ mod manifest;
 mod metalink;
 mod pack;
 mod postprocess;
+mod profiles;
+mod qos;
 mod spider;
 mod sysinfo;
 mod torrent;

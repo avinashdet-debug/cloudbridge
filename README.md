@@ -10,7 +10,7 @@ Multi-segment acceleration · Adaptive auto-tuning · Browser extensions · LAN/
 [![License: MIT](https://img.shields.io/badge/License-MIT-34d399?style=flat-square)](LICENSE)
 [![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-f97316?style=flat-square)](https://www.rust-lang.org/)
 
-### [⬇ Direct Download — CloudBridge Setup v0.7.0 (.exe)](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.7.0/CloudBridge-Setup-v0.7.0.exe)
+### [⬇ Direct Download — CloudBridge Setup v0.8.0 (.exe)](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.8.0/CloudBridge-Setup-v0.8.0.exe)
 
 </div>
 
@@ -29,7 +29,10 @@ Multi-segment acceleration · Adaptive auto-tuning · Browser extensions · LAN/
 ### Acceleration & Reliability
 - **Turbo Multi-Segment Engine (1–32 threads)** — persistent HTTP Range streaming with lock-free positional disk writes (`FileExt::seek_write` on Windows). Zero RAM buffering and zero lost progress if Wi-Fi drops.
 - **Dynamic Work-Stealing** — when a thread finishes its byte slice early, it splits the largest remaining active slice in half to eliminate tail slowdowns.
-- **Adaptive Auto-Concurrency** — starts at `4` threads and scales `4 → 8 → 16 → 24 → 32` only while throughput climbs ≥ 10%; backs off automatically when servers throttle or return retries.
+- **Adaptive Auto-Concurrency & Domain Speed Memory** — starts at `4` threads and scales `4 → 8 → 16 → 24 → 32` while throughput climbs; remembers each hostname's proven optimal thread count and speed in `host_profiles.json` (zero URLs, filenames, or cookies stored).
+- **Speculative Tail Hedging** — races a duplicate HTTP Range request on the final 1–2 stalled slices (`< 25%` avg speed, `256 KB–4 MB` remaining) with per-slice write locking to eliminate slow-tail hangs.
+- **Latency-Aware Smart Auto-QoS** *(opt-in)* — samples ping RTT while downloading, smoothly eases bandwidth on latency spikes (calls/gaming/browsing), and recovers automatically once quiet.
+- **Smart Cross-Mirror Content Dedup** — tracks strong `ETag` + byte size on completed files and warns when an identical file is already saved on disk from a different URL or mirror.
 - **Multi-Mirror Racing** — supply multiple identical mirror URLs for a single file; workers dynamically route around slow or failing mirrors.
 - **Duplicate-Download Guard** — prevents accidental double-downloads by exact URL, base path (even when signed query tokens rotate), and filename.
 - **Refresh Expired Download Link** — paste a fresh signed URL into any paused/failed download and resume from the exact byte already saved on disk.
@@ -50,13 +53,14 @@ Multi-segment acceleration · Adaptive auto-tuning · Browser extensions · LAN/
 - **Non-DRM HLS (`.m3u8`) & MPEG-DASH (`.mpd`) Downloaders (Resumable)** — native pure-Rust engines select the highest-bandwidth video & audio variants from unencrypted playlists, download segments in parallel (up to 16 threads) with exact segment-level resume, reject DRM manifests cleanly, and merge/mux atomically.
 - **Native FTP (`ftp://`) Engine** — pure-Rust async FTP client with anonymous or `user:pass@` login (credentials kept strictly in memory), `EPSV`/`PASV`, `SIZE`, and exact-byte `REST` resume.
 - **Site Grabber / HTML Link Spider** — scan any webpage or open-directory listing right inside **Add / Cloud → Site Grabber** (or from the browser right-click menu), filter by extension, select files, and batch-queue in one click.
-- **Optional FFmpeg Remux & Audio Extraction** — auto-detects FFmpeg to mux DASH video+audio into `.mp4`, optionally auto-remux HLS `.ts → .mp4`, or convert completed media to `.mp4` / `.mp3` directly from the Inspector.
+- **Optional FFmpeg 1-Click Helper & Remux/Convert** — auto-detects FFmpeg to mux DASH video+audio into `.mp4`, optionally auto-remux HLS `.ts → .mp4`, convert media to `.mp4` / `.mp3` from the Inspector, or install FFmpeg in one click via `winget` from Settings.
+- **Verified In-App Auto-Updater & Dual CI Matrix** — checks GitHub Releases, strictly verifies the installer's SHA-256 against `SHA256SUMS-windows.txt` (or asset `digest`) before launching silent upgrade, and CI builds both the compact standard binary and a `--features torrent` edition.
 - **Antivirus Scan Hook (Windows Defender / Custom AV)** — opt-in auto-scan and one-click **Scan AV** button using built-in Windows Defender (`MpCmdRun.exe`) or any custom CLI scanner, showing live `AV Clean` / `THREAT!` badges.
 - **Queue Priority, Disk-Space Guard, Conflict Mode & Live Proxy** — set `high` / `normal` / `low` priority per job, check free drive space before large downloads, auto-rename colliding filenames (`file (1).ext`), configure a live HTTP/HTTPS proxy without restarting, and run on-demand GitHub Releases update checks.
 - **Per-File Speed Limits** — cap or uncap individual downloads live from the Inspector (**Limit**) while keeping your global speed limit independent.
 - **Live System Tray Tooltip** — hover over the tray icon beside the clock to see live progress percentage, active count, and Mbps speed.
 - **Optional BitTorrent / `magnet:` Engine** — compile with `--features torrent` (powered by pure-Rust `librqbit`) for legal, open-source torrents like Linux ISOs and public datasets.
-- **Automated Test Suite** — `19` `cargo test` unit and integration tests run in GitHub Actions CI covering Range integrity, `200 OK` rejection, resumable HLS & DASH, FTP `REST` resume, Site Grabber, Metalink parsing, manifest traversal guards, and Windows filename sanitization.
+- **Automated Test Suite** — `21` `cargo test` unit and integration tests run in GitHub Actions CI covering Range integrity, `200 OK` rejection, Domain Speed Memory, Latency-Aware Auto-QoS, resumable HLS & DASH, FTP `REST` resume, Site Grabber, Metalink parsing, manifest traversal guards, and Windows filename sanitization.
 - **WinGet & Code Signing Ready** — includes validated WinGet v1.9.0 manifests (`packaging/winget/`) and a SignPath Foundation workflow template (see `packaging/SIGNING_AND_WINGET.md`).
 - **Completion Chime** — optional subtle audio alert and toast notification when a transfer finishes.
 
@@ -86,14 +90,15 @@ Multi-segment acceleration · Adaptive auto-tuning · Browser extensions · LAN/
 
 | Package | Direct Download | Notes |
 | --- | --- | --- |
-| **Windows Installer (`.exe`)** | **[CloudBridge-Setup-v0.7.0.exe](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.7.0/CloudBridge-Setup-v0.7.0.exe)** | Recommended · Auto-startup, Desktop & Start Menu shortcuts, bundled extensions (4.80 MB) |
-| **Portable Build (`.zip`)** | [cloudbridge-v0.7.0-windows-x64.zip](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.7.0/cloudbridge-v0.7.0-windows-x64.zip) | No installer needed |
-| **Chromium Extension (`.zip`)** | [cloudbridge-chromium-v0.7.0.zip](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.7.0/cloudbridge-chromium-v0.7.0.zip) | Chrome, Edge, Brave, Opera, Vivaldi, Arc |
-| **Firefox Extension (`.xpi`)** | [cloudbridge-firefox-v0.7.0.xpi](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.7.0/cloudbridge-firefox-v0.7.0.xpi) | Firefox, Zen, LibreWolf, Floorp |
+| **Windows Installer (`.exe`)** | **[CloudBridge-Setup-v0.8.0.exe](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.8.0/CloudBridge-Setup-v0.8.0.exe)** | Recommended · Auto-startup, Desktop & Start Menu shortcuts, bundled extensions (4.84 MB) |
+| **Portable Build (`.zip`)** | [cloudbridge-v0.8.0-windows-x64.zip](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.8.0/cloudbridge-v0.8.0-windows-x64.zip) | No installer needed |
+| **Portable + BitTorrent (`.zip`)** | [cloudbridge-v0.8.0-windows-x64-full-torrent.zip](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.8.0/cloudbridge-v0.8.0-windows-x64-full-torrent.zip) | Built with `--features torrent` (CI release matrix) |
+| **Chromium Extension (`.zip`)** | [cloudbridge-chromium-v0.8.0.zip](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.8.0/cloudbridge-chromium-v0.8.0.zip) | Chrome, Edge, Brave, Opera, Vivaldi, Arc |
+| **Firefox Extension (`.xpi`)** | [cloudbridge-firefox-v0.8.0.xpi](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.8.0/cloudbridge-firefox-v0.8.0.xpi) | Firefox, Zen, LibreWolf, Floorp |
 
-`CloudBridge-Setup-v0.7.0.exe` SHA-256: `9b0ed18108b939ee6a388faddb3f7de7f355ab9494228f941899d76b10267a30`
+`CloudBridge-Setup-v0.8.0.exe` SHA-256: `b56bedd1c55abad5e81dceae3d9ab9810b3dddbc50cf895203c0710f0183adcd`
 
-1. Download and run **[CloudBridge-Setup-v0.7.0.exe](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.7.0/CloudBridge-Setup-v0.7.0.exe)** from **[GitHub Releases](https://github.com/avinashdet-debug/cloudbridge/releases/tag/v0.7.0)**.
+1. Download and run **[CloudBridge-Setup-v0.8.0.exe](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.8.0/CloudBridge-Setup-v0.8.0.exe)** from **[GitHub Releases](https://github.com/avinashdet-debug/cloudbridge/releases/tag/v0.8.0)**.
 2. Setup installs to `%LOCALAPPDATA%\Programs\CloudBridge` (no admin required), creates Desktop & Start Menu shortcuts, and enables silent Windows auto-startup.
 3. Uninstalling from Windows **Installed apps** cleanly stops the background engine and removes startup entries.
 

@@ -230,6 +230,11 @@ async function init() {
         if (pd.info.file_name && !d.has_explicit_name) {
           document.getElementById("fileName").value = pd.info.file_name;
         }
+        if (pd.info.content_duplicate_name && !d.duplicate_message) {
+          const b = document.getElementById("dupBanner");
+          b.textContent = `Identical file already downloaded as ${pd.info.content_duplicate_name} (ETag match)`;
+          b.classList.add("show");
+        }
       }
     } else {
       document.getElementById("sizePill").textContent = "Unknown size";

@@ -881,12 +881,17 @@
       <label for="sAvPath">Custom AV Scanner Exe (optional, blank = Windows Defender)</label>
       <input id="sAvPath" placeholder="Leave blank for built-in Windows Defender" />
     </div>
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;font-size:11.5px;color:var(--dim)">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;font-size:11.5px;color:var(--dim);gap:8px;flex-wrap:wrap">
       <span id="sCapsInfo">Checking FFmpeg / Defender / disk space…</span>
-      <button class="btn btn-icon" type="button" onclick="checkForUpdates()">Check Updates</button>
+      <div style="display:flex;gap:6px">
+        <button class="btn btn-icon" id="installFfmpegBtn" type="button" style="display:none" onclick="installFfmpeg()">Install FFmpeg</button>
+        <button class="btn btn-icon" type="button" onclick="checkForUpdates()">Check Updates</button>
+      </div>
     </div>
     <div style="display:flex;gap:16px;margin-top:12px;font-size:12.5px;color:var(--muted);flex-wrap:wrap">
       <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="sAutoConc" checked /> Adaptive Auto-Concurrency</label>
+      <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="sTailHedging" checked /> Speculative Tail Hedging</label>
+      <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="sAutoQos" /> Latency-Aware Auto-QoS</label>
       <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="sAutoResume" checked /> Auto-Resume on Wi-Fi Reconnect</label>
     </div>
     <hr style="border:0;border-top:1px solid var(--border);margin:14px 0" />
@@ -931,6 +936,9 @@ const state = {
   notifySound: true,
   ffmpegAvailable: false,
   defenderAvailable: false,
+  autoQos: false,
+  qosNote: '',
+  learnedHosts: 0,
   spiderLinks: [],
   extDir: '',
   speedHistory: new Array(48).fill(0),
@@ -1024,10 +1032,16 @@ async function loadStatus() {
     state.notifySound = d.notify_sound !== false;
     state.ffmpegAvailable = !!d.ffmpeg_available;
     state.defenderAvailable = !!d.defender_available;
+    state.autoQos = !!d.auto_qos;
+    state.qosNote = d.qos_note || '';
+    state.learnedHosts = d.learned_hosts || 0;
+    const ffBtn = document.getElementById('installFfmpegBtn');
+    if (ffBtn) ffBtn.style.display = state.ffmpegAvailable ? 'none' : 'inline-flex';
     const capEl = document.getElementById('sCapsInfo');
     if (capEl) {
       const freeStr = d.free_disk_bytes ? ` · ${fmtBytes(d.free_disk_bytes)} free` : '';
-      capEl.textContent = `v${d.version || '?'} · FFmpeg: ${d.ffmpeg_available ? 'Yes' : 'No'} · Defender: ${d.defender_available ? 'Yes' : 'No'}${freeStr}`;
+      const learnedStr = state.learnedHosts > 0 ? ` · ${state.learnedHosts} host${state.learnedHosts === 1 ? '' : 's'} tuned` : '';
+      capEl.textContent = `v${d.version || '?'} · FFmpeg: ${d.ffmpeg_available ? 'Yes' : 'No'} · Defender: ${d.defender_available ? 'Yes' : 'No'}${freeStr}${learnedStr}`;
     }
   } catch {}
 }
@@ -1112,8 +1126,8 @@ async function pollJobs() {
     state.speedHistory.shift();
     document.getElementById('kpiSpeed').textContent = spd.toFixed(2);
     document.getElementById('kpiSpeedSub').textContent = sum.running_count > 0
-      ? `Accelerating ${sum.running_count} transfer(s)`
-      : 'Idle · Ready';
+      ? (state.autoQos && state.qosNote ? state.qosNote : `Accelerating ${sum.running_count} transfer(s)`)
+      : (state.learnedHosts > 0 ? `Idle · ${state.learnedHosts} host(s) tuned` : 'Idle · Ready');
     document.getElementById('kpiThreads').textContent = sum.active_threads || 0;
     document.getElementById('kpiRunning').textContent = `${sum.running_count || 0} active downloads`;
     document.getElementById('kpiTotal').textContent = fmtBytes(sum.total_completed_bytes || 0);
@@ -1463,8 +1477,11 @@ async function probeUrl() {
   if (d.ok) {
     const info = d.info;
     document.getElementById('mName').value = info.file_name || '';
+    const dupWarn = info.content_duplicate_name
+      ? `<div style="margin-top:4px;color:var(--amber)">Duplicate content: already downloaded as <strong>${esc(info.content_duplicate_name)}</strong> (ETag match)</div>`
+      : '';
     box.innerHTML = `<strong>${esc(info.file_name)}</strong> · ${info.total_size ? fmtBytes(info.total_size) : 'Unknown size'} · ` +
-      (info.accept_ranges ? '<span style="color:var(--emerald)">Multi-thread &amp; Resume Supported</span>' : '<span style="color:var(--amber)">Single-stream server</span>');
+      (info.accept_ranges ? '<span style="color:var(--emerald)">Multi-thread &amp; Resume Supported</span>' : '<span style="color:var(--amber)">Single-stream server</span>') + dupWarn;
   } else {
     box.innerHTML = `<span style="color:var(--rose)">${esc(d.error || 'Inspect failed')}</span>`;
   }
@@ -1517,6 +1534,8 @@ async function openSettingsModal() {
     document.getElementById('sRemoteUrl').textContent = s.remote_url || 'http://<your-pc-ip>:8788/remote';
     document.getElementById('sRemotePin').textContent = s.remote_pin || '(save to generate)';
     document.getElementById('sAutoConc').checked = !!s.auto_concurrency;
+    document.getElementById('sTailHedging').checked = s.tail_hedging !== false;
+    document.getElementById('sAutoQos').checked = !!s.auto_qos;
     document.getElementById('sAutoResume').checked = !!s.auto_resume_online;
     document.getElementById('sSchedEn').checked = !!s.schedule_enabled;
     document.getElementById('sSchedStart').value = s.schedule_start || '01:00';
@@ -1545,6 +1564,8 @@ async function saveSettings() {
     av_scanner_path: document.getElementById('sAvPath').value.trim(),
     remote_enabled: document.getElementById('sRemoteEn').checked,
     auto_concurrency: document.getElementById('sAutoConc').checked,
+    tail_hedging: document.getElementById('sTailHedging').checked,
+    auto_qos: document.getElementById('sAutoQos').checked,
     auto_resume_online: document.getElementById('sAutoResume').checked,
     schedule_enabled: document.getElementById('sSchedEn').checked,
     schedule_start: document.getElementById('sSchedStart').value || '01:00',
@@ -1642,6 +1663,17 @@ async function submitModalBatch() {
     pollJobs();
   }
 }
+async function installFfmpeg() {
+  toast('Launching optional FFmpeg installer…');
+  try {
+    const r = await fetch('/api/install-ffmpeg', { method: 'POST' });
+    const d = await r.json();
+    toast(d.message || d.error || 'Done');
+    if (d.already_installed) loadStatus();
+  } catch {
+    toast('Failed launching FFmpeg installer');
+  }
+}
 async function checkForUpdates() {
   toast('Checking GitHub Releases…');
   try {
@@ -1649,7 +1681,19 @@ async function checkForUpdates() {
     const d = await r.json();
     if (!d.ok) return toast(d.error || 'Could not check updates');
     if (d.update_available) {
-      if (confirm(`CloudBridge v${d.latest} is available (you have v${d.current}). Open download page?`)) {
+      if (confirm(`CloudBridge v${d.latest} is available (you have v${d.current}).\n\nDownload, verify SHA-256, and install automatically? (Cancel opens release page option.)`)) {
+        toast(`Downloading & verifying CloudBridge v${d.latest}…`);
+        const ar = await fetch('/api/apply-update', { method: 'POST' });
+        const ad = await ar.json();
+        if (ad.ok && ad.updated) {
+          toast(ad.message || 'Verified & launched installer!');
+        } else {
+          toast(ad.error || ad.message || 'Update could not be applied');
+          if (ad.error && confirm(`${ad.error}\n\nOpen GitHub release page instead?`)) {
+            window.open(d.url, '_blank');
+          }
+        }
+      } else if (confirm('Open GitHub release page in browser instead?')) {
         window.open(d.url, '_blank');
       }
     } else {

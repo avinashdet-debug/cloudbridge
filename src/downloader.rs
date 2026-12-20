@@ -80,6 +80,7 @@ impl RequestHeaders {
 #[derive(Debug)]
 pub struct SpeedLimiter {
     limit_bps: AtomicU64,
+    qos_factor_pct: AtomicUsize, // 35..=100 (100 = full speed)
     window_start: Mutex<(Instant, u64)>,
 }
 
@@ -92,6 +93,7 @@ impl SpeedLimiter {
         };
         Arc::new(Self {
             limit_bps: AtomicU64::new(bps),
+            qos_factor_pct: AtomicUsize::new(100),
             window_start: Mutex::new((Instant::now(), 0)),
         })
     }
@@ -105,11 +107,23 @@ impl SpeedLimiter {
         self.limit_bps.store(bps, Ordering::Relaxed);
     }
 
+    pub fn set_qos_factor(&self, factor: f64) {
+        let pct = (factor.clamp(0.35, 1.0) * 100.0).round() as usize;
+        self.qos_factor_pct.store(pct, Ordering::Relaxed);
+    }
+
     pub async fn throttle(&self, bytes: u64, progress: Option<&ProgressHandle>) -> bool {
-        let bps = self.limit_bps.load(Ordering::Relaxed);
-        if bps == 0 || bytes == 0 {
+        let raw_bps = self.limit_bps.load(Ordering::Relaxed);
+        let qos_pct = self.qos_factor_pct.load(Ordering::Relaxed).clamp(35, 100);
+        if bytes == 0 || (raw_bps == 0 && qos_pct >= 100) {
             return true;
         }
+        // Soft cooperative duty-cycle easing when unlimited bandwidth + QoS active.
+        if raw_bps == 0 && qos_pct < 100 {
+            let yield_ms = ((100 - qos_pct) as u64 / 3).clamp(4, 24);
+            return interruptible_sleep(Duration::from_millis(yield_ms), progress).await;
+        }
+        let bps = (raw_bps.saturating_mul(qos_pct as u64)) / 100;
         let sleep_dur = {
             let mut guard = self.window_start.lock().await;
             let elapsed = guard.0.elapsed();
@@ -167,6 +181,8 @@ pub struct DownloadOptions {
     pub limiter: Option<Arc<SpeedLimiter>>,
     pub job_limiter: Option<Arc<SpeedLimiter>>,
     pub auto_rename_on_conflict: bool,
+    pub initial_threads_hint: Option<usize>,
+    pub tail_hedging: bool,
 }
 
 impl Default for DownloadOptions {
@@ -184,6 +200,8 @@ impl Default for DownloadOptions {
             limiter: None,
             job_limiter: None,
             auto_rename_on_conflict: false,
+            initial_threads_hint: None,
+            tail_hedging: true,
         }
     }
 }
@@ -203,6 +221,8 @@ pub struct DownloadReport {
     pub used_parallel_ranges: bool,
     pub sha256: Option<String>,
     pub hash_status: String, // "verified" | "mismatch" | "computed" | "skipped"
+    #[serde(default)]
+    pub etag: Option<String>,
     pub tuning_note: String,
 }
 
@@ -229,6 +249,8 @@ struct ActiveSlice {
     status: RwLock<String>,
     retries: AtomicUsize,
     speed_bps: AtomicU64,
+    hedged: AtomicBool,
+    write_lock: Mutex<()>,
 }
 
 impl ActiveSlice {
@@ -246,6 +268,8 @@ impl ActiveSlice {
             }),
             retries: AtomicUsize::new(0),
             speed_bps: AtomicU64::new(0),
+            hedged: AtomicBool::new(false),
+            write_lock: Mutex::new(()),
         })
     }
 
@@ -388,6 +412,8 @@ pub struct ProbeResult {
     pub accept_ranges: bool,
     pub category: String,
     pub content_type: Option<String>,
+    #[serde(default)]
+    pub etag: Option<String>,
 }
 
 pub fn classify_category(file_name: &str, content_type: Option<&str>) -> String {
@@ -452,6 +478,20 @@ struct ProbeInfo {
     accept_ranges: bool,
     suggested_name: Option<String>,
     content_type: Option<String>,
+    etag: Option<String>,
+}
+
+fn clean_strong_etag(raw: &str) -> Option<String> {
+    let t = raw.trim();
+    if t.is_empty() || t.starts_with("W/") || t.starts_with("w/") {
+        return None;
+    }
+    let unq = t.trim_matches('"').trim();
+    if unq.is_empty() {
+        None
+    } else {
+        Some(unq.to_string())
+    }
 }
 
 pub async fn probe_remote(
@@ -471,6 +511,7 @@ pub async fn probe_remote(
         accept_ranges: info.accept_ranges,
         category,
         content_type: info.content_type,
+        etag: info.etag,
     })
 }
 
@@ -480,11 +521,20 @@ async fn probe_url(client: &Client, url: &str, headers: &RequestHeaders) -> Resu
         accept_ranges: false,
         suggested_name: extract_name_from_url(url),
         content_type: None,
+        etag: None,
     };
 
     let head_req = headers.apply(client.head(url).timeout(Duration::from_secs(10)));
     if let Ok(resp) = head_req.send().await {
         if resp.status().is_success() {
+            if let Some(et) = resp
+                .headers()
+                .get(reqwest::header::ETAG)
+                .and_then(|v| v.to_str().ok())
+                .and_then(clean_strong_etag)
+            {
+                info.etag = Some(et);
+            }
             if let Some(len) = resp
                 .headers()
                 .get(CONTENT_LENGTH)
@@ -759,7 +809,9 @@ pub async fn download_direct(
     let state_path = out_dir.join(format!("{}.cbstate.json", file_name));
 
     let max_concurrency = opts.concurrency.clamp(1, 32);
-    let initial_target = if opts.auto_tune && max_concurrency > 4 {
+    let initial_target = if let Some(hint) = opts.initial_threads_hint {
+        hint.clamp(1, max_concurrency)
+    } else if opts.auto_tune && max_concurrency > 4 {
         4
     } else {
         max_concurrency
@@ -863,7 +915,7 @@ pub async fn download_direct(
         let job_limiter = opts.job_limiter.clone();
         let req_headers = Arc::new(opts.headers.clone());
 
-        // Background telemetry sync, periodic state flusher, AND adaptive auto-concurrency tuner!
+        // Background telemetry sync, periodic state flusher, adaptive tuner, AND speculative tail hedging!
         let bg_slices = shared_slices.clone();
         let bg_state_path = state_path.clone();
         let bg_url = url.to_string();
@@ -871,6 +923,13 @@ pub async fn download_direct(
         let bg_prog = progress.clone();
         let bg_target = active_target.clone();
         let bg_note = final_tuning_note.clone();
+        let bg_client = client.clone();
+        let bg_sources = sources.clone();
+        let bg_mirror_errors = mirror_errors.clone();
+        let bg_headers = req_headers.clone();
+        let bg_file = file.clone();
+        let tail_hedging = opts.tail_hedging;
+        let bg_started = started;
         let bg_handle = tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_millis(280));
             let mut last_flush = Instant::now();
@@ -878,6 +937,7 @@ pub async fn download_direct(
             let mut last_tune_bytes = initial_bytes;
             let mut best_mbps = 0.0f64;
             let mut locked = false;
+            let mut hedge_tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
             let steps = [4usize, 8, 16, 24, 32];
 
             while !bg_stop.load(Ordering::Relaxed) {
@@ -892,6 +952,101 @@ pub async fn download_direct(
                 if last_flush.elapsed() >= Duration::from_millis(1200) {
                     save_range_state(&bg_state_path, &bg_url, total_size, &guard);
                     last_flush = Instant::now();
+                }
+
+                // Speculative tail hedging: when <= 2 active slices remain and one stalls (< 25% avg),
+                // race a duplicate request on the healthiest mirror (or fresh socket) for the tail.
+                if tail_hedging && bg_started.elapsed() >= Duration::from_secs(2) {
+                    let pending_cnt = guard.iter().filter(|s| !s.is_done() && s.get_status() == "pending").count();
+                    let active_vec: Vec<Arc<ActiveSlice>> = guard
+                        .iter()
+                        .filter(|s| !s.is_done() && s.get_status() == "active")
+                        .cloned()
+                        .collect();
+                    if pending_cnt == 0 && !active_vec.is_empty() && active_vec.len() <= 2 {
+                        let elapsed = bg_started.elapsed().as_secs_f64().max(0.5);
+                        let avg_bps = cur_bytes.saturating_sub(initial_bytes) as f64 / elapsed;
+                        for slow in active_vec {
+                            let rem = slow.remaining();
+                            let s_bps = slow.speed_bps.load(Ordering::Relaxed) as f64;
+                            if rem >= 256 * 1024
+                                && rem <= 4 * 1024 * 1024
+                                && avg_bps > 16_384.0
+                                && s_bps < avg_bps * 0.25
+                                && slow
+                                    .hedged
+                                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+                                    .is_ok()
+                            {
+                                let hedge_start = slow.cursor.load(Ordering::Acquire);
+                                let hedge_end = slow.end.load(Ordering::Acquire);
+                                if hedge_start <= hedge_end && (hedge_end - hedge_start + 1) <= 4 * 1024 * 1024 {
+                                    let best_m = if bg_sources.len() > 1 {
+                                        let idx = (slow.id + 1) % bg_sources.len();
+                                        let min_i = (0..bg_sources.len())
+                                            .min_by_key(|&i| bg_mirror_errors[i].load(Ordering::Relaxed))
+                                            .unwrap_or(0);
+                                        if bg_mirror_errors[idx].load(Ordering::Relaxed) <= bg_mirror_errors[min_i].load(Ordering::Relaxed) + 1 {
+                                            idx
+                                        } else {
+                                            min_i
+                                        }
+                                    } else {
+                                        0
+                                    };
+                                    let h_url = bg_sources[best_m].clone();
+                                    let h_client = bg_client.clone();
+                                    let h_hdrs = bg_headers.clone();
+                                    let h_file = bg_file.clone();
+                                    let h_note = bg_note.clone();
+                                    let h_prog = bg_prog.clone();
+                                    let h_slice = slow.clone();
+                                    hedge_tasks.push(tokio::spawn(async move {
+                                        let req = h_hdrs.apply(
+                                            h_client
+                                                .get(&h_url)
+                                                .header(RANGE, format!("bytes={}-{}", hedge_start, hedge_end))
+                                                .timeout(Duration::from_secs(15)),
+                                        );
+                                        let Ok(resp) = req.send().await else { return };
+                                        if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+                                            return;
+                                        }
+                                        let Ok(bytes) = resp.bytes().await else { return };
+                                        let expected_len = (hedge_end - hedge_start + 1) as usize;
+                                        if bytes.len() != expected_len {
+                                            return;
+                                        }
+                                        let _wl = h_slice.write_lock.lock().await;
+                                        let cur = h_slice.cursor.load(Ordering::Acquire);
+                                        let cur_end = h_slice.end.load(Ordering::Acquire);
+                                        if cur > cur_end || cur > hedge_end || cur < hedge_start {
+                                            return;
+                                        }
+                                        let off = (cur - hedge_start) as usize;
+                                        let end_off = (cur_end.min(hedge_end) - hedge_start + 1) as usize;
+                                        if end_off <= off || end_off > bytes.len() {
+                                            return;
+                                        }
+                                        if write_all_at(&h_file, &bytes[off..end_off], cur).is_ok() {
+                                            h_slice.cursor.store(cur + (end_off - off) as u64, Ordering::Release);
+                                            if h_slice.is_done() {
+                                                h_slice.speed_bps.store(0, Ordering::Relaxed);
+                                                h_slice.set_status("done");
+                                                let note = format!("Tail hedged #{} won race", h_slice.id + 1);
+                                                if let Ok(mut w) = h_note.write() {
+                                                    *w = note.clone();
+                                                }
+                                                if let Some(ref p) = h_prog {
+                                                    p.set_tuning_note(&note);
+                                                }
+                                            }
+                                        }
+                                    }));
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // Adaptive hill-climbing tuner every 1.8s
@@ -938,6 +1093,9 @@ pub async fn download_direct(
                     last_tune = Instant::now();
                     last_tune_bytes = cur_bytes;
                 }
+            }
+            for h in hedge_tasks {
+                h.abort();
             }
         });
 
@@ -1112,19 +1270,27 @@ pub async fn download_direct(
 
                                     match item {
                                         Ok(chunk) => {
-                                            let cur = slice.cursor.load(Ordering::Acquire);
-                                            let cur_end = slice.end.load(Ordering::Acquire);
-                                            if cur > cur_end {
+                                            let written_n = {
+                                                let _wl = slice.write_lock.lock().await;
+                                                let cur = slice.cursor.load(Ordering::Acquire);
+                                                let cur_end = slice.end.load(Ordering::Acquire);
+                                                if cur > cur_end {
+                                                    None
+                                                } else {
+                                                    let allowed = (cur_end - cur + 1) as usize;
+                                                    let to_write = &chunk[..chunk.len().min(allowed)];
+                                                    if let Err(io_err) = write_all_at(&file, to_write, cur) {
+                                                        stream_err = Some(io_err.into());
+                                                        break;
+                                                    }
+                                                    let n = to_write.len() as u64;
+                                                    slice.cursor.store(cur + n, Ordering::Release);
+                                                    Some((n, cur + n > cur_end))
+                                                }
+                                            };
+                                            let Some((n, finished_slice)) = written_n else {
                                                 break;
-                                            }
-                                            let allowed = (cur_end - cur + 1) as usize;
-                                            let to_write = &chunk[..chunk.len().min(allowed)];
-                                            if let Err(io_err) = write_all_at(&file, to_write, cur) {
-                                                stream_err = Some(io_err.into());
-                                                break;
-                                            }
-                                            let n = to_write.len() as u64;
-                                            slice.cursor.store(cur + n, Ordering::Release);
+                                            };
 
                                             if let Some(ref lim) = limiter {
                                                 if !lim.throttle(n, progress.as_ref()).await {
@@ -1154,7 +1320,7 @@ pub async fn download_direct(
                                                 win_start = Instant::now();
                                             }
 
-                                            if cur + n > cur_end {
+                                            if finished_slice {
                                                 break;
                                             }
                                         }
@@ -1347,6 +1513,7 @@ pub async fn download_direct(
             used_parallel_ranges: true,
             sha256,
             hash_status,
+            etag: probe.etag.clone(),
             tuning_note,
         });
     }
@@ -1575,6 +1742,7 @@ pub async fn download_direct(
         used_parallel_ranges: false,
         sha256,
         hash_status,
+        etag: probe.etag,
         tuning_note: "Single stream".to_string(),
     })
 }
@@ -1872,6 +2040,7 @@ pub async fn pull_manifest(
         used_parallel_ranges: opts.concurrency > 1,
         sha256: Some(manifest.original_sha256),
         hash_status: "verified".to_string(),
+        etag: None,
         tuning_note: "Manifest verified (SHA-256)".to_string(),
     })
 }

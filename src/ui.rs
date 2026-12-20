@@ -45,6 +45,10 @@ struct UiState {
     per_job_limiters: Arc<RwLock<HashMap<String, Arc<SpeedLimiter>>>>,
     /// Temporary download confirmation dialogs waiting for user "Start Download".
     pending: Arc<RwLock<HashMap<String, PendingDownload>>>,
+    /// Domain speed memory (hostnames + proven thread counts only).
+    host_profiles: Arc<RwLock<crate::profiles::HostProfileStore>>,
+    /// Latency-aware smart Auto-QoS controller.
+    qos: Arc<RwLock<crate::qos::QosController>>,
     port: u16,
 }
 
@@ -112,6 +116,8 @@ pub struct TrackedJob {
     pub sha256: Option<String>,
     #[serde(default = "default_hash_status")]
     pub hash_status: String, // "none" | "verified" | "mismatch" | "computed" | "skipped"
+    #[serde(default)]
+    pub etag: Option<String>,
     #[serde(default)]
     pub segments: Vec<SegmentSnapshot>,
     pub message: String,
@@ -197,6 +203,8 @@ struct CloudSubmitReq {
 struct SettingsUpdateReq {
     concurrency: Option<usize>,
     auto_concurrency: Option<bool>,
+    auto_qos: Option<bool>,
+    tail_hedging: Option<bool>,
     speed_limit_mbps: Option<f64>,
     auto_resume_online: Option<bool>,
     schedule_enabled: Option<bool>,
@@ -288,6 +296,8 @@ pub async fn serve_ui(
 
     let initial_client = build_http_client_with_proxy(Some(&cfg.proxy_url))
         .or_else(|_| build_http_client_with_proxy(None))?;
+    let profiles_path = crate::profiles::HostProfileStore::default_path(&cfg.cache_dir);
+    let initial_profiles = crate::profiles::HostProfileStore::load(&profiles_path);
     let state = UiState {
         cfg: Arc::new(RwLock::new(cfg)),
         cfg_path,
@@ -300,6 +310,8 @@ pub async fn serve_ui(
         secret_urls: Arc::new(RwLock::new(HashMap::new())),
         per_job_limiters: Arc::new(RwLock::new(HashMap::new())),
         pending: Arc::new(RwLock::new(HashMap::new())),
+        host_profiles: Arc::new(RwLock::new(initial_profiles)),
+        qos: Arc::new(RwLock::new(crate::qos::QosController::default())),
         port,
     };
 
@@ -338,7 +350,10 @@ pub async fn serve_ui(
         .route("/api/settings", get(api_settings_get).post(api_settings_set))
         .route("/api/probe", post(api_probe))
         .route("/api/bench", post(api_bench))
+        .route("/api/profiles", get(api_profiles))
+        .route("/api/install-ffmpeg", post(api_install_ffmpeg))
         .route("/api/check-update", get(api_check_update))
+        .route("/api/apply-update", post(api_apply_update))
         .route("/api/grab-links", post(api_grab_links))
         .route("/api/grab-page", post(api_grab_page))
         .route("/api/fetch", post(api_fetch))
@@ -465,8 +480,10 @@ fn spawn_scheduler_and_resume_watcher(state: UiState) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
         let mut last_tip = String::new();
+        let mut qos_tick: u32 = 0;
         loop {
             tick.tick().await;
+            qos_tick = qos_tick.wrapping_add(1);
             {
                 let list = state.jobs.read().await;
                 let running: Vec<&TrackedJob> = list.iter().filter(|j| j.status == "running").collect();
@@ -524,6 +541,25 @@ fn spawn_scheduler_and_resume_watcher(state: UiState) {
                 (running, cands)
             };
             candidate_ids.sort_by_key(|(_, _, rank)| *rank);
+
+            // Latency-aware Smart Auto-QoS: sample RTT every ~4s while downloading.
+            if !cfg.auto_qos || running_count == 0 {
+                state.limiter.set_qos_factor(1.0);
+            } else if qos_tick % 2 == 0 {
+                let t0 = std::time::Instant::now();
+                if http_client(&state)
+                    .await
+                    .head("https://www.google.com/robots.txt")
+                    .timeout(std::time::Duration::from_secs(4))
+                    .send()
+                    .await
+                    .is_ok()
+                {
+                    let rtt_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                    let factor = state.qos.write().await.update(rtt_ms);
+                    state.limiter.set_qos_factor(factor);
+                }
+            }
 
             if candidate_ids.is_empty() || running_count >= cfg.max_active_downloads.max(1) {
                 continue;
@@ -820,12 +856,22 @@ async fn api_status(State(state): State<UiState>) -> Json<serde_json::Value> {
     let cfg = state.cfg.read().await.clone();
     let cache_stats = state.cache.stats().ok();
     let manifests = state.cache.list_manifests().unwrap_or_default();
+    let (qos_note, qos_factor) = {
+        let q = state.qos.read().await;
+        (q.note().to_string(), q.factor())
+    };
+    let learned_hosts = state.host_profiles.read().await.hosts.len();
     Json(serde_json::json!({
         "download_dir": cfg.download_dir.display().to_string(),
         "cache_dir": cfg.cache_dir.display().to_string(),
         "extension_dir": detect_extension_dir(),
         "concurrency": cfg.concurrency,
         "auto_concurrency": cfg.auto_concurrency,
+        "auto_qos": cfg.auto_qos,
+        "tail_hedging": cfg.tail_hedging,
+        "qos_note": qos_note,
+        "qos_factor": qos_factor,
+        "learned_hosts": learned_hosts,
         "speed_limit_mbps": cfg.speed_limit_mbps,
         "auto_resume_online": cfg.auto_resume_online,
         "schedule_enabled": cfg.schedule_enabled,
@@ -864,6 +910,8 @@ async fn api_settings_get(State(state): State<UiState>) -> Json<serde_json::Valu
         "download_dir": cfg.download_dir.display().to_string(),
         "concurrency": cfg.concurrency,
         "auto_concurrency": cfg.auto_concurrency,
+        "auto_qos": cfg.auto_qos,
+        "tail_hedging": cfg.tail_hedging,
         "speed_limit_mbps": cfg.speed_limit_mbps,
         "auto_resume_online": cfg.auto_resume_online,
         "schedule_enabled": cfg.schedule_enabled,
@@ -900,6 +948,16 @@ async fn api_settings_set(
         }
         if let Some(ac) = req.auto_concurrency {
             cfg.auto_concurrency = ac;
+        }
+        if let Some(aq) = req.auto_qos {
+            cfg.auto_qos = aq;
+            if !aq {
+                state.limiter.set_qos_factor(1.0);
+                let _ = state.qos.try_write().map(|mut q| q.reset());
+            }
+        }
+        if let Some(th) = req.tail_hedging {
+            cfg.tail_hedging = th;
         }
         if let Some(lim) = req.speed_limit_mbps {
             let safe = if lim.is_finite() && lim > 0.0 {
@@ -1025,6 +1083,8 @@ async fn api_settings_set(
             "download_dir": snapshot.download_dir.display().to_string(),
             "concurrency": snapshot.concurrency,
             "auto_concurrency": snapshot.auto_concurrency,
+            "auto_qos": snapshot.auto_qos,
+            "tail_hedging": snapshot.tail_hedging,
             "speed_limit_mbps": snapshot.speed_limit_mbps,
             "auto_resume_online": snapshot.auto_resume_online,
             "schedule_enabled": snapshot.schedule_enabled,
@@ -1064,7 +1124,16 @@ async fn api_probe(
     let headers = req.headers.unwrap_or_default();
     let client = http_client(&state).await;
     match probe_remote(&client, req.url.trim(), &headers).await {
-        Ok(res) => (StatusCode::OK, Json(serde_json::json!({ "ok": true, "info": res }))),
+        Ok(res) => {
+            let content_dup = find_content_duplicate(&state, res.etag.as_deref(), res.total_size.unwrap_or(0)).await;
+            let mut info_val = serde_json::to_value(&res).unwrap_or_default();
+            if let Some(obj) = info_val.as_object_mut() {
+                if let Some(name) = content_dup {
+                    obj.insert("content_duplicate_name".to_string(), serde_json::Value::String(name));
+                }
+            }
+            (StatusCode::OK, Json(serde_json::json!({ "ok": true, "info": info_val })))
+        }
         Err(e) => (
             StatusCode::BAD_GATEWAY,
             Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
@@ -1221,6 +1290,7 @@ async fn spawn_direct_job(
                     expected_sha256: expected_sha256.clone(),
                     sha256: None,
                     hash_status: "none".to_string(),
+                    etag: None,
                     segments: Vec::new(),
                     message: "Connecting…".to_string(),
                     created_at: chrono::Utc::now().to_rfc3339(),
@@ -1310,6 +1380,12 @@ async fn spawn_direct_job(
     let hls_headers = headers.clone();
     let hls_output_name = output_name.clone();
     let max_retries = cfg.max_retries;
+    let initial_threads_hint = state
+        .host_profiles
+        .read()
+        .await
+        .suggested_threads(&url, concurrency);
+    let url_for_profile = url.clone();
     let opts = DownloadOptions {
         concurrency,
         auto_tune,
@@ -1323,6 +1399,8 @@ async fn spawn_direct_job(
         limiter: Some(state.limiter.clone()),
         job_limiter: Some(job_limiter.clone()),
         auto_rename_on_conflict: cfg.on_conflict == "auto_rename",
+        initial_threads_hint,
+        tail_hedging: cfg.tail_hedging,
     };
 
     let target_dir = {
@@ -1402,6 +1480,7 @@ async fn spawn_direct_job(
         state.handles.write().await.remove(&id);
         let mut completed_file_to_extract: Option<String> = None;
         let mut completed_hash_ok = true;
+        let mut profile_sample: Option<(usize, f64)> = None;
         {
             let mut list = state.jobs.write().await;
             if let Some(j) = list.iter_mut().find(|j| j.id == id) {
@@ -1423,7 +1502,11 @@ async fn spawn_direct_job(
                         j.chunks_total = rep.chunks_total;
                         j.sha256 = rep.sha256;
                         j.hash_status = rep.hash_status.clone();
+                        j.etag = rep.etag.clone();
                         j.tuning_note = rep.tuning_note;
+                        if rep.used_parallel_ranges && rep.downloaded_bytes >= 512 * 1024 {
+                            profile_sample = Some((rep.chunks_total.min(concurrency).max(1), rep.effective_mbps));
+                        }
                         completed_hash_ok = rep.hash_status != "mismatch";
                         completed_file_to_extract = Some(rep.output_path);
                         let hash_tag = match rep.hash_status.as_str() {
@@ -1457,6 +1540,18 @@ async fn spawn_direct_job(
             }
         }
         persist_jobs(&state).await;
+
+        if let Some((best_thr, mbps)) = profile_sample {
+            if url_for_profile.starts_with("http://") || url_for_profile.starts_with("https://") {
+                let save_path = {
+                    let c = state.cfg.read().await;
+                    crate::profiles::HostProfileStore::default_path(&c.cache_dir)
+                };
+                let mut prof = state.host_profiles.write().await;
+                prof.record_sample(&url_for_profile, best_thr, mbps);
+                prof.save(&save_path);
+            }
+        }
 
         let (do_extract, do_remux, do_scan, scanner_path, on_complete) = {
             let c = state.cfg.read().await;
@@ -1745,6 +1840,7 @@ async fn handle_add_direct(
                 expected_sha256: req.expected_sha256,
                 sha256: None,
                 hash_status: "none".to_string(),
+                etag: None,
                 segments: Vec::new(),
                 message: note,
                 created_at: chrono::Utc::now().to_rfc3339(),
@@ -2062,10 +2158,19 @@ async fn api_pending_probe(
     }
     let client = http_client(&state).await;
     match probe_remote(&client, &p.url, &p.headers).await {
-        Ok(info) => (
-            StatusCode::OK,
-            Json(serde_json::json!({ "ok": true, "info": info })),
-        ),
+        Ok(info) => {
+            let content_dup = find_content_duplicate(&state, info.etag.as_deref(), info.total_size.unwrap_or(0)).await;
+            let mut info_val = serde_json::to_value(&info).unwrap_or_default();
+            if let Some(obj) = info_val.as_object_mut() {
+                if let Some(name) = content_dup {
+                    obj.insert("content_duplicate_name".to_string(), serde_json::Value::String(name));
+                }
+            }
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "ok": true, "info": info_val })),
+            )
+        }
         Err(e) => (
             StatusCode::BAD_GATEWAY,
             Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
@@ -2163,6 +2268,7 @@ async fn api_pull(
                 expected_sha256: None,
                 sha256: None,
                 hash_status: "none".to_string(),
+                etag: None,
                 segments: Vec::new(),
                 message: "Fetching manifest…".to_string(),
                 created_at: chrono::Utc::now().to_rfc3339(),
@@ -2230,6 +2336,8 @@ async fn api_pull(
         limiter: Some(state.limiter.clone()),
         job_limiter: None,
         auto_rename_on_conflict: false,
+        initial_threads_hint: None,
+        tail_hedging: false,
     };
     let manifest_src = req.manifest.trim().to_string();
     let id_task = id.clone();
@@ -3394,5 +3502,313 @@ async fn api_job_scan(
     (
         StatusCode::OK,
         Json(serde_json::json!({ "ok": true, "scan_status": status_str, "message": detail })),
+    )
+}
+
+async fn find_content_duplicate(
+    state: &UiState,
+    etag: Option<&str>,
+    total_size: u64,
+) -> Option<String> {
+    let tag = etag?.trim();
+    if tag.is_empty() || total_size == 0 {
+        return None;
+    }
+    let list = state.jobs.read().await;
+    list.iter()
+        .find(|j| {
+            j.status == "completed"
+                && j.total_bytes == total_size
+                && j.etag.as_deref() == Some(tag)
+                && PathBuf::from(&j.save_path).is_file()
+        })
+        .map(|j| j.file_name.clone())
+}
+
+async fn api_profiles(State(state): State<UiState>) -> Json<serde_json::Value> {
+    let guard = state.host_profiles.read().await;
+    let mut entries: Vec<_> = guard
+        .hosts
+        .iter()
+        .map(|(host, p)| {
+            serde_json::json!({
+                "host": host,
+                "best_threads": p.best_threads,
+                "avg_mbps": p.avg_mbps,
+                "samples": p.samples,
+                "last_updated": p.last_updated,
+            })
+        })
+        .collect();
+    entries.sort_by(|a, b| {
+        let sa = a.get("samples").and_then(|v| v.as_u64()).unwrap_or(0);
+        let sb = b.get("samples").and_then(|v| v.as_u64()).unwrap_or(0);
+        sb.cmp(&sa)
+    });
+    entries.truncate(50);
+    Json(serde_json::json!({
+        "ok": true,
+        "count": guard.hosts.len(),
+        "profiles": entries,
+    }))
+}
+
+async fn api_install_ffmpeg() -> impl IntoResponse {
+    if crate::postprocess::find_ffmpeg().is_some() {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": true,
+                "already_installed": true,
+                "message": "FFmpeg is already installed."
+            })),
+        );
+    }
+    #[cfg(target_os = "windows")]
+    {
+        match std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NoExit",
+                "-Command",
+                "winget install --id Gyan.FFmpeg -e --accept-source-agreements --accept-package-agreements",
+            ])
+            .spawn()
+        {
+            Ok(_) => (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "ok": true,
+                    "message": "Opened PowerShell to install optional FFmpeg via winget. Restart CloudBridge once done."
+                })),
+            ),
+            Err(e) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+            ),
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "Install ffmpeg via your OS package manager (e.g. apt install ffmpeg or brew install ffmpeg)."
+            })),
+        )
+    }
+}
+
+async fn api_apply_update(State(state): State<UiState>) -> impl IntoResponse {
+    let client = http_client(&state).await;
+    let api_url = "https://api.github.com/repos/avinashdet-debug/cloudbridge/releases/latest";
+    let release: serde_json::Value = match client
+        .get(api_url)
+        .header("Accept", "application/vnd.github+json")
+        .timeout(std::time::Duration::from_secs(12))
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => match r.json().await {
+            Ok(v) => v,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+                );
+            }
+        },
+        Ok(r) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({ "ok": false, "error": format!("GitHub HTTP {}", r.status()) })),
+            );
+        }
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+            );
+        }
+    };
+
+    let tag = release.get("tag_name").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let latest = tag.trim_start_matches('v');
+    let current = env!("CARGO_PKG_VERSION");
+    if latest.is_empty() || !is_newer_version(latest, current) {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": true,
+                "updated": false,
+                "message": format!("Already up to date (v{}).", current),
+            })),
+        );
+    }
+
+    let Some(assets) = release.get("assets").and_then(|v| v.as_array()) else {
+        return (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({ "ok": false, "error": "Release contains no assets." })),
+        );
+    };
+
+    let Some(exe_asset) = assets.iter().find(|a| {
+        let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        name.starts_with("CloudBridge-Setup-v") && name.ends_with(".exe")
+    }) else {
+        return (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({ "ok": false, "error": "Windows installer asset not found in latest release." })),
+        );
+    };
+
+    let exe_name = sanitize_filename(exe_asset.get("name").and_then(|v| v.as_str()).unwrap_or(""));
+    let exe_url = exe_asset
+        .get("browser_download_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if !exe_url.starts_with("https://github.com/avinashdet-debug/cloudbridge/releases/") {
+        return (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({ "ok": false, "error": "Unexpected installer download host." })),
+        );
+    }
+
+    // Strict SHA-256 verification: require digest field or SHA256SUMS-windows.txt match.
+    let mut expected_sha: Option<String> = exe_asset
+        .get("digest")
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.strip_prefix("sha256:"))
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| crate::manifest::is_valid_sha256(s));
+
+    if expected_sha.is_none() {
+        if let Some(sums_asset) = assets.iter().find(|a| {
+            a.get("name").and_then(|v| v.as_str()) == Some("SHA256SUMS-windows.txt")
+        }) {
+            if let Some(sums_url) = sums_asset
+                .get("browser_download_url")
+                .and_then(|v| v.as_str())
+                .filter(|u| u.starts_with("https://github.com/avinashdet-debug/cloudbridge/releases/"))
+            {
+                if let Ok(resp) = client
+                    .get(sums_url)
+                    .timeout(std::time::Duration::from_secs(12))
+                    .send()
+                    .await
+                {
+                    if resp.status().is_success() {
+                        if let Ok(text) = resp.text().await {
+                            for line in text.lines() {
+                                let parts: Vec<&str> = line.split_whitespace().collect();
+                                if parts.len() >= 2
+                                    && parts[1].trim_start_matches('*') == exe_name
+                                    && crate::manifest::is_valid_sha256(parts[0])
+                                {
+                                    expected_sha = Some(parts[0].to_ascii_lowercase());
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let Some(expected_hash) = expected_sha else {
+        return (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "Refusing unverified update: no SHA-256 checksum published for this installer."
+            })),
+        );
+    };
+
+    let bytes = match client
+        .get(exe_url)
+        .timeout(std::time::Duration::from_secs(180))
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => match r.bytes().await {
+            Ok(b) => b,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+                );
+            }
+        },
+        Ok(r) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({ "ok": false, "error": format!("Installer download HTTP {}", r.status()) })),
+            );
+        }
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+            );
+        }
+    };
+
+    let dest = std::env::temp_dir().join(&exe_name);
+    if let Err(e) = std::fs::write(&dest, &bytes) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        );
+    }
+
+    let actual_hash = match sha256_file(&dest) {
+        Ok((h, _)) => h.to_ascii_lowercase(),
+        Err(e) => {
+            let _ = std::fs::remove_file(&dest);
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+            );
+        }
+    };
+
+    if actual_hash != expected_hash {
+        let _ = std::fs::remove_file(&dest);
+        return (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "Installer SHA-256 verification FAILED! File deleted."
+            })),
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Err(e) = std::process::Command::new(&dest)
+            .args(["/VERYSILENT", "/NORESTART"])
+            .spawn()
+        {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+            );
+        }
+    }
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok": true,
+            "updated": true,
+            "version": latest,
+            "sha256": actual_hash,
+            "path": dest.display().to_string(),
+            "message": format!("Verified SHA-256 and launched CloudBridge v{} installer!", latest),
+        })),
     )
 }

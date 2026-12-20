@@ -144,6 +144,7 @@ mod imp {
                     used_parallel_ranges: false,
                     sha256: None,
                     hash_status: "verified".to_string(),
+                    etag: None,
                     tuning_note: "BitTorrent piece hashes verified".to_string(),
                 });
             }

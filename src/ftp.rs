@@ -430,6 +430,7 @@ pub async fn download_ftp(
         used_parallel_ranges: false,
         sha256,
         hash_status,
+        etag: None,
         tuning_note: "FTP binary stream".to_string(),
     })
 }

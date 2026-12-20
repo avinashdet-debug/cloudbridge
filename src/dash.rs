@@ -655,6 +655,7 @@ pub async fn download_dash(
         used_parallel_ranges: true,
         sha256: None,
         hash_status: "skipped".to_string(),
+        etag: None,
         tuning_note: note,
     })
 }

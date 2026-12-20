@@ -467,6 +467,7 @@ pub async fn download_hls(
         used_parallel_ranges: true,
         sha256: None,
         hash_status: "skipped".to_string(),
+        etag: None,
         tuning_note: if already_done > 0 {
             format!("HLS resumed & merged ({}/{} reused)", already_done, total_segs)
         } else {

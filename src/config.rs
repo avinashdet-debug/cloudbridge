@@ -26,6 +26,16 @@ pub struct AppConfig {
     pub notify_sound: bool,
     #[serde(default)]
     pub auto_extract: bool,
+    #[serde(default)]
+    pub auto_remux_mp4: bool,
+    #[serde(default)]
+    pub auto_scan_av: bool,
+    #[serde(default)]
+    pub av_scanner_path: String,
+    #[serde(default)]
+    pub proxy_url: String,
+    #[serde(default = "default_on_conflict")]
+    pub on_conflict: String, // "auto_rename" | "overwrite"
     #[serde(default = "default_on_complete")]
     pub on_complete_action: String, // "none" | "sleep" | "shutdown"
     #[serde(default)]
@@ -70,6 +80,10 @@ pub struct CloudEndpoint {
 
 fn default_on_complete() -> String {
     "none".to_string()
+}
+
+fn default_on_conflict() -> String {
+    "auto_rename".to_string()
 }
 
 fn default_max_active_downloads() -> usize {
@@ -159,6 +173,11 @@ impl Default for AppConfig {
             category_folders: false,
             notify_sound: true,
             auto_extract: false,
+            auto_remux_mp4: false,
+            auto_scan_av: false,
+            av_scanner_path: String::new(),
+            proxy_url: String::new(),
+            on_conflict: default_on_conflict(),
             on_complete_action: default_on_complete(),
             remote_enabled: false,
             remote_pin: String::new(),

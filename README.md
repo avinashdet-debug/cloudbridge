@@ -10,7 +10,7 @@ Multi-segment acceleration · Adaptive auto-tuning · Browser extensions · LAN/
 [![License: MIT](https://img.shields.io/badge/License-MIT-34d399?style=flat-square)](LICENSE)
 [![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-f97316?style=flat-square)](https://www.rust-lang.org/)
 
-### [⬇ Direct Download — CloudBridge Setup v0.6.0 (.exe)](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.6.0/CloudBridge-Setup-v0.6.0.exe)
+### [⬇ Direct Download — CloudBridge Setup v0.7.0 (.exe)](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.7.0/CloudBridge-Setup-v0.7.0.exe)
 
 </div>
 
@@ -47,11 +47,16 @@ Multi-segment acceleration · Adaptive auto-tuning · Browser extensions · LAN/
 - **Auto-Extract Archives & Completion Actions** *(optional)* — automatically extracts `.zip`/`.tar*` archives (skipped on SHA-256 mismatch) and supports optional Sleep/Shutdown when all queued transfers finish.
 - **Phone Remote Control** *(optional)* — PIN-protected local Wi-Fi web UI (`:8788/remote`) to monitor speed, pause/resume, and queue links from your phone.
 - **Smart Link Grabber & Metalink Support** — extract deduplicated `http(s)` links from pasted text or import `.meta4`/`.metalink` XML with ranked mirrors and SHA-256 digests.
-- **Non-DRM HLS (`.m3u8`) Downloader (Resumable)** — native Rust engine selects the highest-bandwidth variant from unencrypted HLS playlists (MPEG-TS & fMP4 `#EXT-X-MAP`), downloads segments in parallel (up to 16 threads), saves finished segments for resume on pause/error, and merges atomically.
+- **Non-DRM HLS (`.m3u8`) & MPEG-DASH (`.mpd`) Downloaders (Resumable)** — native pure-Rust engines select the highest-bandwidth video & audio variants from unencrypted playlists, download segments in parallel (up to 16 threads) with exact segment-level resume, reject DRM manifests cleanly, and merge/mux atomically.
+- **Native FTP (`ftp://`) Engine** — pure-Rust async FTP client with anonymous or `user:pass@` login (credentials kept strictly in memory), `EPSV`/`PASV`, `SIZE`, and exact-byte `REST` resume.
+- **Site Grabber / HTML Link Spider** — scan any webpage or open-directory listing right inside **Add / Cloud → Site Grabber** (or from the browser right-click menu), filter by extension, select files, and batch-queue in one click.
+- **Optional FFmpeg Remux & Audio Extraction** — auto-detects FFmpeg to mux DASH video+audio into `.mp4`, optionally auto-remux HLS `.ts → .mp4`, or convert completed media to `.mp4` / `.mp3` directly from the Inspector.
+- **Antivirus Scan Hook (Windows Defender / Custom AV)** — opt-in auto-scan and one-click **Scan AV** button using built-in Windows Defender (`MpCmdRun.exe`) or any custom CLI scanner, showing live `AV Clean` / `THREAT!` badges.
+- **Queue Priority, Disk-Space Guard, Conflict Mode & Live Proxy** — set `high` / `normal` / `low` priority per job, check free drive space before large downloads, auto-rename colliding filenames (`file (1).ext`), configure a live HTTP/HTTPS proxy without restarting, and run on-demand GitHub Releases update checks.
 - **Per-File Speed Limits** — cap or uncap individual downloads live from the Inspector (**Limit**) while keeping your global speed limit independent.
 - **Live System Tray Tooltip** — hover over the tray icon beside the clock to see live progress percentage, active count, and Mbps speed.
 - **Optional BitTorrent / `magnet:` Engine** — compile with `--features torrent` (powered by pure-Rust `librqbit`) for legal, open-source torrents like Linux ISOs and public datasets.
-- **Automated Test Suite** — `cargo test` unit and integration tests run in GitHub Actions CI covering Range integrity, `200 OK` rejection, resumable HLS, Metalink parsing, manifest traversal guards, and Windows filename sanitization.
+- **Automated Test Suite** — `19` `cargo test` unit and integration tests run in GitHub Actions CI covering Range integrity, `200 OK` rejection, resumable HLS & DASH, FTP `REST` resume, Site Grabber, Metalink parsing, manifest traversal guards, and Windows filename sanitization.
 - **WinGet & Code Signing Ready** — includes validated WinGet v1.9.0 manifests (`packaging/winget/`) and a SignPath Foundation workflow template (see `packaging/SIGNING_AND_WINGET.md`).
 - **Completion Chime** — optional subtle audio alert and toast notification when a transfer finishes.
 
@@ -61,10 +66,11 @@ Multi-segment acceleration · Adaptive auto-tuning · Browser extensions · LAN/
 - **Download File Info Popup** — intercepts downloads and opens a compact native confirmation dialog (**Start Download**, **Download Later**, **Cancel**) instead of redirecting to a browser tab.
 - **Session-Aware Headers** — securely forwards `Referer`, `User-Agent`, and `Cookie` to `127.0.0.1:8787` (kept strictly in RAM, never written to disk).
 - **Header Sniffer & Badge** — detects direct media and large attachments on the current page.
-- **Floating Video Button** — clean Shadow DOM download pill over direct `http(s)` `<video>` tags and standard unencrypted HLS (`.m3u8`) streams.
+- **Floating Video Button** — clean Shadow DOM download pill over direct `http(s)` `<video>` tags and standard unencrypted HLS (`.m3u8`) / DASH (`.mpd`) streams.
+- **Right-Click Site Grabber** — grab and batch-queue all downloadable links from any webpage directly from the browser context menu.
 - **Site Exclusions & Min-Size Filter** — skip specific domains or files below a chosen MB threshold right from the extension popup.
 
-*(Note: YouTube, `.mpd` DASH, and encrypted/DRM-protected media are intentionally excluded.)*
+*(Note: YouTube and encrypted/DRM-protected media are intentionally excluded.)*
 
 ### Cloud Worker, Dedup Cache & Zero-Internet Transfer
 - **Free Cloud Worker (`.github/workflows/cloud-fetch.yml`)** — offload slow/expiring downloads or large archives to a GitHub Actions runner; optionally keep only a subpath inside `.zip`/`.tar*`, compress with `zstd`, split into SHA-256-verified chunks, and publish a `manifest.json` release.
@@ -80,14 +86,14 @@ Multi-segment acceleration · Adaptive auto-tuning · Browser extensions · LAN/
 
 | Package | Direct Download | Notes |
 | --- | --- | --- |
-| **Windows Installer (`.exe`)** | **[CloudBridge-Setup-v0.6.0.exe](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.6.0/CloudBridge-Setup-v0.6.0.exe)** | Recommended · Auto-startup, Desktop & Start Menu shortcuts, bundled extensions (4.72 MB) |
-| **Portable Build (`.zip`)** | [cloudbridge-v0.6.0-windows-x64.zip](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.6.0/cloudbridge-v0.6.0-windows-x64.zip) | No installer needed |
-| **Chromium Extension (`.zip`)** | [cloudbridge-chromium-v0.6.0.zip](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.6.0/cloudbridge-chromium-v0.6.0.zip) | Chrome, Edge, Brave, Opera, Vivaldi, Arc |
-| **Firefox Extension (`.xpi`)** | [cloudbridge-firefox-v0.6.0.xpi](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.6.0/cloudbridge-firefox-v0.6.0.xpi) | Firefox, Zen, LibreWolf, Floorp |
+| **Windows Installer (`.exe`)** | **[CloudBridge-Setup-v0.7.0.exe](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.7.0/CloudBridge-Setup-v0.7.0.exe)** | Recommended · Auto-startup, Desktop & Start Menu shortcuts, bundled extensions (4.80 MB) |
+| **Portable Build (`.zip`)** | [cloudbridge-v0.7.0-windows-x64.zip](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.7.0/cloudbridge-v0.7.0-windows-x64.zip) | No installer needed |
+| **Chromium Extension (`.zip`)** | [cloudbridge-chromium-v0.7.0.zip](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.7.0/cloudbridge-chromium-v0.7.0.zip) | Chrome, Edge, Brave, Opera, Vivaldi, Arc |
+| **Firefox Extension (`.xpi`)** | [cloudbridge-firefox-v0.7.0.xpi](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.7.0/cloudbridge-firefox-v0.7.0.xpi) | Firefox, Zen, LibreWolf, Floorp |
 
-`CloudBridge-Setup-v0.6.0.exe` SHA-256: `544470ea2491624b9634a0fea7f7c174eddc91df3b9ef85090d72ae0da14a686`
+`CloudBridge-Setup-v0.7.0.exe` SHA-256: `9b0ed18108b939ee6a388faddb3f7de7f355ab9494228f941899d76b10267a30`
 
-1. Download and run **[CloudBridge-Setup-v0.6.0.exe](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.6.0/CloudBridge-Setup-v0.6.0.exe)** from **[GitHub Releases](https://github.com/avinashdet-debug/cloudbridge/releases/tag/v0.6.0)**.
+1. Download and run **[CloudBridge-Setup-v0.7.0.exe](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.7.0/CloudBridge-Setup-v0.7.0.exe)** from **[GitHub Releases](https://github.com/avinashdet-debug/cloudbridge/releases/tag/v0.7.0)**.
 2. Setup installs to `%LOCALAPPDATA%\Programs\CloudBridge` (no admin required), creates Desktop & Start Menu shortcuts, and enables silent Windows auto-startup.
 3. Uninstalling from Windows **Installed apps** cleanly stops the background engine and removes startup entries.
 

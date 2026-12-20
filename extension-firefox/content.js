@@ -42,7 +42,7 @@
     lastHlsCheckMs = now;
     try {
       chrome.runtime.sendMessage(
-        { type: "GET_BEST_HLS", pageUrl: location.href },
+        { type: "GET_BEST_STREAM", pageUrl: location.href },
         (resp) => {
           if (chrome.runtime.lastError) return;
           tabHlsItem = resp && resp.item ? resp.item : null;
@@ -104,8 +104,8 @@
         .trim()
         .slice(0, 60);
       const rawName = tabHlsItem.name || "";
-      const genericHls = /^(master|playlist|index|manifest|stream|chunklist)\.(mp4|ts|m3u8)$/i.test(rawName);
-      const name = !rawName || genericHls ? `${baseTitle || "video"}.mp4` : rawName;
+      const genericStream = /^(master|playlist|index|manifest|stream|chunklist)\.(mp4|ts|m3u8|mpd)$/i.test(rawName);
+      const name = !rawName || genericStream ? `${baseTitle || "video"}.mp4` : rawName;
       return { url: tabHlsItem.url, name };
     }
     return null;

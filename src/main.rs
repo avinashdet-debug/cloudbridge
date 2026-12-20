@@ -1,12 +1,17 @@
 mod cache;
 mod cloud;
 mod config;
+mod dash;
 mod downloader;
+mod ftp;
 mod hls;
 mod lan;
 mod manifest;
 mod metalink;
 mod pack;
+mod postprocess;
+mod spider;
+mod sysinfo;
 mod torrent;
 mod tray;
 mod ui;

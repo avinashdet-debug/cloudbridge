@@ -4,7 +4,7 @@ use crate::cloud::{
 };
 use crate::config::AppConfig;
 use crate::downloader::{
-    build_http_client, classify_category, download_direct, probe_remote, pull_manifest,
+    build_http_client_with_proxy, classify_category, download_direct, probe_remote, pull_manifest,
     DownloadOptions, ProgressHandle, RequestHeaders, SegmentSnapshot, SpeedLimiter,
     CANCELLED_SENTINEL, PAUSED_SENTINEL,
 };
@@ -33,17 +33,23 @@ struct UiState {
     cfg: Arc<RwLock<AppConfig>>,
     cfg_path: PathBuf,
     cache: ChunkCache,
-    client: Client,
+    client: Arc<RwLock<Client>>,
     limiter: Arc<SpeedLimiter>,
     jobs: Arc<RwLock<Vec<TrackedJob>>>,
     handles: Arc<RwLock<HashMap<String, ProgressHandle>>>,
     /// Session headers kept strictly in memory (never written to jobs.json on disk).
     session_headers: Arc<RwLock<HashMap<String, RequestHeaders>>>,
+    /// Credential-bearing URLs (e.g. ftp://user:pass@) kept strictly in memory.
+    secret_urls: Arc<RwLock<HashMap<String, String>>>,
     /// Optional per-job speed limiters (0.0 Mbps = follow global limiter only).
     per_job_limiters: Arc<RwLock<HashMap<String, Arc<SpeedLimiter>>>>,
     /// Temporary download confirmation dialogs waiting for user "Start Download".
     pending: Arc<RwLock<HashMap<String, PendingDownload>>>,
     port: u16,
+}
+
+async fn http_client(state: &UiState) -> Client {
+    state.client.read().await.clone()
 }
 
 #[derive(Debug, Clone)]
@@ -91,6 +97,10 @@ pub struct TrackedJob {
     pub auto_tune: bool,
     #[serde(default)]
     pub tuning_note: String,
+    #[serde(default = "default_priority")]
+    pub priority: String, // "high" | "normal" | "low"
+    #[serde(default = "default_scan_status")]
+    pub scan_status: String, // "none" | "clean" | "threat" | "skipped"
     #[serde(default)]
     pub speed_limit_mbps: f64,
     pub resumable: bool,
@@ -109,6 +119,14 @@ pub struct TrackedJob {
 }
 
 fn default_hash_status() -> String {
+    "none".to_string()
+}
+
+fn default_priority() -> String {
+    "normal".to_string()
+}
+
+fn default_scan_status() -> String {
     "none".to_string()
 }
 
@@ -143,6 +161,23 @@ struct JobLimitReq {
 }
 
 #[derive(Debug, Deserialize)]
+struct JobPriorityReq {
+    priority: String, // "high" | "normal" | "low"
+}
+
+#[derive(Debug, Deserialize)]
+struct JobConvertReq {
+    format: String, // "mp4" | "mp3" | "m4a"
+}
+
+#[derive(Debug, Deserialize)]
+struct GrabPageReq {
+    url: String,
+    #[serde(default)]
+    ext_filter: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 struct PullManifestReq {
     manifest: String,
     lan_peer: Option<String>,
@@ -172,6 +207,11 @@ struct SettingsUpdateReq {
     category_folders: Option<bool>,
     notify_sound: Option<bool>,
     auto_extract: Option<bool>,
+    auto_remux_mp4: Option<bool>,
+    auto_scan_av: Option<bool>,
+    av_scanner_path: Option<String>,
+    proxy_url: Option<String>,
+    on_conflict: Option<String>,
     on_complete_action: Option<String>,
     remote_enabled: Option<bool>,
     remote_regenerate_pin: Option<bool>,
@@ -246,15 +286,18 @@ pub async fn serve_ui(
     let initial_jobs = load_persisted_jobs(&jobs_path);
     let limiter = SpeedLimiter::new(cfg.speed_limit_mbps);
 
+    let initial_client = build_http_client_with_proxy(Some(&cfg.proxy_url))
+        .or_else(|_| build_http_client_with_proxy(None))?;
     let state = UiState {
         cfg: Arc::new(RwLock::new(cfg)),
         cfg_path,
         cache,
-        client: build_http_client()?,
+        client: Arc::new(RwLock::new(initial_client)),
         limiter,
         jobs: Arc::new(RwLock::new(initial_jobs)),
         handles: Arc::new(RwLock::new(HashMap::new())),
         session_headers: Arc::new(RwLock::new(HashMap::new())),
+        secret_urls: Arc::new(RwLock::new(HashMap::new())),
         per_job_limiters: Arc::new(RwLock::new(HashMap::new())),
         pending: Arc::new(RwLock::new(HashMap::new())),
         port,
@@ -295,7 +338,9 @@ pub async fn serve_ui(
         .route("/api/settings", get(api_settings_get).post(api_settings_set))
         .route("/api/probe", post(api_probe))
         .route("/api/bench", post(api_bench))
+        .route("/api/check-update", get(api_check_update))
         .route("/api/grab-links", post(api_grab_links))
+        .route("/api/grab-page", post(api_grab_page))
         .route("/api/fetch", post(api_fetch))
         .route("/api/fetch/batch", post(api_fetch_batch))
         .route("/api/fetch/metalink", post(api_fetch_metalink))
@@ -316,6 +361,9 @@ pub async fn serve_ui(
         .route("/api/jobs/{id}/pause", post(api_job_pause))
         .route("/api/jobs/{id}/resume", post(api_job_resume))
         .route("/api/jobs/{id}/limit", post(api_job_limit))
+        .route("/api/jobs/{id}/priority", post(api_job_priority))
+        .route("/api/jobs/{id}/convert", post(api_job_convert))
+        .route("/api/jobs/{id}/scan", post(api_job_scan))
         .route("/api/jobs/{id}/update-url", post(api_job_update_url))
         .route("/api/jobs/{id}/verify", post(api_job_verify))
         .route("/api/jobs/{id}/open-folder", post(api_job_open_folder))
@@ -446,10 +494,10 @@ fn spawn_scheduler_and_resume_watcher(state: UiState) {
             let cfg = state.cfg.read().await.clone();
             let in_window = cfg.within_schedule_now();
 
-            let (running_count, candidate_ids) = {
+            let (running_count, mut candidate_ids) = {
                 let list = state.jobs.read().await;
                 let running = list.iter().filter(|j| j.status == "running").count();
-                let cands: Vec<(String, String)> = list
+                let cands: Vec<(String, String, u8)> = list
                     .iter()
                     .filter(|j| {
                         j.kind == "direct"
@@ -464,10 +512,18 @@ fn spawn_scheduler_and_resume_watcher(state: UiState) {
                                             || m.contains("dns")
                                     }))
                     })
-                    .map(|j| (j.id.clone(), j.status.clone()))
+                    .map(|j| {
+                        let rank = match j.priority.as_str() {
+                            "high" => 0u8,
+                            "low" => 2u8,
+                            _ => 1u8,
+                        };
+                        (j.id.clone(), j.status.clone(), rank)
+                    })
                     .collect();
                 (running, cands)
             };
+            candidate_ids.sort_by_key(|(_, _, rank)| *rank);
 
             if candidate_ids.is_empty() || running_count >= cfg.max_active_downloads.max(1) {
                 continue;
@@ -475,10 +531,10 @@ fn spawn_scheduler_and_resume_watcher(state: UiState) {
 
             let mut slots = cfg.max_active_downloads.max(1).saturating_sub(running_count);
 
-            let needs_net_check = candidate_ids.iter().any(|(_, s)| s == "failed");
+            let needs_net_check = candidate_ids.iter().any(|(_, s, _)| s == "failed");
             let online = if needs_net_check {
-                state
-                    .client
+                http_client(&state)
+                    .await
                     .head("https://www.google.com/robots.txt")
                     .timeout(std::time::Duration::from_secs(4))
                     .send()
@@ -488,7 +544,7 @@ fn spawn_scheduler_and_resume_watcher(state: UiState) {
                 true
             };
 
-            for (id, st) in candidate_ids {
+            for (id, st, _) in candidate_ids {
                 if slots == 0 {
                     break;
                 }
@@ -507,10 +563,17 @@ fn spawn_scheduler_and_resume_watcher(state: UiState) {
                         .get(&job.id)
                         .cloned()
                         .unwrap_or_default();
+                    let full_url = state
+                        .secret_urls
+                        .read()
+                        .await
+                        .get(&job.id)
+                        .cloned()
+                        .unwrap_or(job.target);
                     spawn_direct_job(
                         state.clone(),
                         job.id,
-                        job.target,
+                        full_url,
                         Some(job.file_name),
                         job.concurrency.clamp(1, 32),
                         job.auto_tune,
@@ -773,6 +836,11 @@ async fn api_status(State(state): State<UiState>) -> Json<serde_json::Value> {
         "category_folders": cfg.category_folders,
         "notify_sound": cfg.notify_sound,
         "auto_extract": cfg.auto_extract,
+        "auto_remux_mp4": cfg.auto_remux_mp4,
+        "auto_scan_av": cfg.auto_scan_av,
+        "av_scanner_path": cfg.av_scanner_path,
+        "proxy_url": cfg.proxy_url,
+        "on_conflict": cfg.on_conflict,
         "on_complete_action": cfg.on_complete_action,
         "remote_enabled": cfg.remote_enabled,
         "remote_pin": cfg.remote_pin,
@@ -780,6 +848,10 @@ async fn api_status(State(state): State<UiState>) -> Json<serde_json::Value> {
         "github_repo": cfg.github.repo,
         "github_token_configured": cfg.github_token().is_some(),
         "torrent_enabled": crate::torrent::torrent_engine_enabled(),
+        "ffmpeg_available": crate::postprocess::find_ffmpeg().is_some(),
+        "defender_available": crate::postprocess::find_defender().is_some(),
+        "free_disk_bytes": crate::sysinfo::available_disk_bytes(&cfg.download_dir),
+        "version": env!("CARGO_PKG_VERSION"),
         "endpoints": cfg.endpoints,
         "cache": cache_stats,
         "manifests": manifests,
@@ -802,6 +874,11 @@ async fn api_settings_get(State(state): State<UiState>) -> Json<serde_json::Valu
         "category_folders": cfg.category_folders,
         "notify_sound": cfg.notify_sound,
         "auto_extract": cfg.auto_extract,
+        "auto_remux_mp4": cfg.auto_remux_mp4,
+        "auto_scan_av": cfg.auto_scan_av,
+        "av_scanner_path": cfg.av_scanner_path,
+        "proxy_url": cfg.proxy_url,
+        "on_conflict": cfg.on_conflict,
         "on_complete_action": cfg.on_complete_action,
         "remote_enabled": cfg.remote_enabled,
         "remote_pin": cfg.remote_pin,
@@ -868,6 +945,31 @@ async fn api_settings_set(
         if let Some(ae) = req.auto_extract {
             cfg.auto_extract = ae;
         }
+        if let Some(ar) = req.auto_remux_mp4 {
+            cfg.auto_remux_mp4 = ar;
+        }
+        if let Some(sa) = req.auto_scan_av {
+            cfg.auto_scan_av = sa;
+        }
+        if let Some(sp) = req.av_scanner_path {
+            cfg.av_scanner_path = sp.trim().to_string();
+        }
+        if let Some(px) = req.proxy_url {
+            let trimmed = px.trim().to_string();
+            if !trimmed.is_empty() && !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "ok": false, "error": "Proxy URL must start with http:// or https://" })),
+                );
+            }
+            cfg.proxy_url = trimmed;
+        }
+        if let Some(ocf) = req.on_conflict {
+            cfg.on_conflict = match ocf.trim().to_ascii_lowercase().as_str() {
+                "overwrite" => "overwrite".to_string(),
+                _ => "auto_rename".to_string(),
+            };
+        }
         if let Some(oc) = req.on_complete_action {
             let v = oc.trim().to_ascii_lowercase();
             cfg.on_complete_action = match v.as_str() {
@@ -905,6 +1007,10 @@ async fn api_settings_set(
         cfg.clone()
     };
 
+    if let Ok(rebuilt) = build_http_client_with_proxy(Some(&snapshot.proxy_url)) {
+        *state.client.write().await = rebuilt;
+    }
+
     if let Err(e) = snapshot.save(&state.cfg_path) {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -929,6 +1035,11 @@ async fn api_settings_set(
             "category_folders": snapshot.category_folders,
             "notify_sound": snapshot.notify_sound,
             "auto_extract": snapshot.auto_extract,
+            "auto_remux_mp4": snapshot.auto_remux_mp4,
+            "auto_scan_av": snapshot.auto_scan_av,
+            "av_scanner_path": snapshot.av_scanner_path,
+            "proxy_url": snapshot.proxy_url,
+            "on_conflict": snapshot.on_conflict,
             "on_complete_action": snapshot.on_complete_action,
             "remote_enabled": snapshot.remote_enabled,
             "remote_pin": snapshot.remote_pin,
@@ -951,7 +1062,8 @@ async fn api_probe(
         );
     }
     let headers = req.headers.unwrap_or_default();
-    match probe_remote(&state.client, req.url.trim(), &headers).await {
+    let client = http_client(&state).await;
+    match probe_remote(&client, req.url.trim(), &headers).await {
         Ok(res) => (StatusCode::OK, Json(serde_json::json!({ "ok": true, "info": res }))),
         Err(e) => (
             StatusCode::BAD_GATEWAY,
@@ -962,7 +1074,8 @@ async fn api_probe(
 
 async fn api_bench(State(state): State<UiState>) -> Json<serde_json::Value> {
     let endpoints = state.cfg.read().await.endpoints.clone();
-    let results = bench_endpoints(&state.client, &endpoints).await;
+    let client = http_client(&state).await;
+    let results = bench_endpoints(&client, &endpoints).await;
     Json(serde_json::json!({ "results": results }))
 }
 
@@ -1081,7 +1194,7 @@ async fn spawn_direct_job(
                     kind: "direct".to_string(),
                     file_name: initial_name,
                     category,
-                    target: url.clone(),
+                    target: crate::ftp::redact_url_credentials(&url),
                     mirrors: mirrors.clone(),
                     save_path: cfg.download_dir.display().to_string(),
                     status: "running".to_string(),
@@ -1099,6 +1212,8 @@ async fn spawn_direct_job(
                     } else {
                         format!("Manual: {} threads", concurrency)
                     },
+                    priority: default_priority(),
+                    scan_status: default_scan_status(),
                     speed_limit_mbps: 0.0,
                     resumable: true,
                     source,
@@ -1204,9 +1319,10 @@ async fn spawn_direct_job(
         output_name: output_name.clone(),
         mirrors,
         headers,
-        expected_sha256,
+        expected_sha256: expected_sha256.clone(),
         limiter: Some(state.limiter.clone()),
         job_limiter: Some(job_limiter.clone()),
+        auto_rename_on_conflict: cfg.on_conflict == "auto_rename",
     };
 
     let target_dir = {
@@ -1225,12 +1341,42 @@ async fn spawn_direct_job(
         resolve_save_dir(&cfg, &cat)
     };
 
+    let ftp_expected_sha = expected_sha256.clone();
+    let retry_backoff_secs = cfg.retry_backoff_secs;
+    let client_for_task = http_client(&state).await;
     tokio::spawn(async move {
         let res = if crate::torrent::is_magnet_or_torrent(&url) {
             crate::torrent::download_torrent(&url, &target_dir, Some(progress.clone())).await
+        } else if crate::ftp::is_ftp_url(&url) {
+            crate::ftp::download_ftp(
+                &url,
+                &target_dir,
+                hls_output_name.as_deref(),
+                max_retries,
+                retry_backoff_secs,
+                ftp_expected_sha.as_deref(),
+                Some(state.limiter.clone()),
+                Some(job_limiter.clone()),
+                Some(progress.clone()),
+            )
+            .await
+        } else if crate::dash::is_dash_url(&url) {
+            crate::dash::download_dash(
+                &client_for_task,
+                &url,
+                &target_dir,
+                hls_output_name.as_deref(),
+                concurrency,
+                max_retries,
+                &hls_headers,
+                Some(state.limiter.clone()),
+                Some(job_limiter.clone()),
+                Some(progress.clone()),
+            )
+            .await
         } else if crate::hls::is_hls_url(&url) {
             crate::hls::download_hls(
-                &state.client,
+                &client_for_task,
                 &url,
                 &target_dir,
                 hls_output_name.as_deref(),
@@ -1244,7 +1390,7 @@ async fn spawn_direct_job(
             .await
         } else {
             download_direct(
-                &state.client,
+                &client_for_task,
                 &url,
                 &target_dir,
                 &opts,
@@ -1312,12 +1458,61 @@ async fn spawn_direct_job(
         }
         persist_jobs(&state).await;
 
-        let (do_extract, on_complete) = {
+        let (do_extract, do_remux, do_scan, scanner_path, on_complete) = {
             let c = state.cfg.read().await;
-            (c.auto_extract, c.on_complete_action.clone())
+            (
+                c.auto_extract,
+                c.auto_remux_mp4,
+                c.auto_scan_av,
+                c.av_scanner_path.clone(),
+                c.on_complete_action.clone(),
+            )
         };
+        let mut active_file_path = completed_file_to_extract;
+        if do_remux && completed_hash_ok {
+            if let Some(ref fp) = active_file_path {
+                if fp.to_ascii_lowercase().ends_with(".ts") {
+                    if let Ok(mp4_path) = crate::postprocess::remux_to_mp4(std::path::Path::new(fp)) {
+                        let new_sp = mp4_path.display().to_string();
+                        let new_name = mp4_path
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("video.mp4")
+                            .to_string();
+                        let mut list = state.jobs.write().await;
+                        if let Some(j) = list.iter_mut().find(|j| j.id == id) {
+                            j.save_path = new_sp.clone();
+                            j.file_name = new_name;
+                            j.message.push_str(" · Remuxed MP4");
+                        }
+                        drop(list);
+                        active_file_path = Some(new_sp);
+                        persist_jobs(&state).await;
+                    }
+                }
+            }
+        }
+        if do_scan {
+            if let Some(ref fp) = active_file_path {
+                let outcome = crate::postprocess::scan_file(std::path::Path::new(fp), &scanner_path);
+                let (st_lbl, note) = match outcome {
+                    crate::postprocess::ScanOutcome::Clean => ("clean", " · AV Clean"),
+                    crate::postprocess::ScanOutcome::ThreatFound => ("threat", " · AV THREAT DETECTED!"),
+                    crate::postprocess::ScanOutcome::Skipped(_) => ("skipped", ""),
+                };
+                let mut list = state.jobs.write().await;
+                if let Some(j) = list.iter_mut().find(|j| j.id == id) {
+                    j.scan_status = st_lbl.to_string();
+                    if !note.is_empty() {
+                        j.message.push_str(note);
+                    }
+                }
+                drop(list);
+                persist_jobs(&state).await;
+            }
+        }
         if do_extract && completed_hash_ok {
-            if let Some(fp) = completed_file_to_extract {
+            if let Some(fp) = active_file_path {
                 if try_auto_extract(&fp) {
                     let mut list = state.jobs.write().await;
                     if let Some(j) = list.iter_mut().find(|j| j.id == id) {
@@ -1369,18 +1564,24 @@ async fn handle_add_direct(
             })),
         );
     }
-    if !is_magnet && !trimmed_url.starts_with("http://") && !trimmed_url.starts_with("https://") {
+    if !is_magnet
+        && !trimmed_url.starts_with("http://")
+        && !trimmed_url.starts_with("https://")
+        && !trimmed_url.starts_with("ftp://")
+    {
         return (
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "ok": false, "error": "Enter a valid http/https URL or magnet: link" })),
+            Json(serde_json::json!({ "ok": false, "error": "Enter a valid http/https/ftp URL or magnet: link" })),
         );
     }
-    if crate::hls::is_hls_url(&trimmed_url) && crate::hls::is_restricted_host(&trimmed_url) {
+    if (crate::hls::is_hls_url(&trimmed_url) || crate::dash::is_dash_url(&trimmed_url))
+        && crate::hls::is_restricted_host(&trimmed_url)
+    {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({
                 "ok": false,
-                "error": "This domain is excluded from CloudBridge HLS downloads."
+                "error": "This domain is excluded from CloudBridge streaming downloads."
             })),
         );
     }
@@ -1505,6 +1706,9 @@ async fn handle_add_direct(
         if headers.referer.is_some() || headers.cookie.is_some() || headers.user_agent.is_some() {
             state.session_headers.write().await.insert(id.clone(), headers);
         }
+        if crate::ftp::is_ftp_url(&trimmed_url) && trimmed_url != crate::ftp::redact_url_credentials(&trimmed_url) {
+            state.secret_urls.write().await.insert(id.clone(), trimmed_url.clone());
+        }
         let st = if should_schedule { "scheduled" } else { "queued" };
         let note = if should_schedule {
             format!("Waiting for schedule ({}–{})", cfg.schedule_start, cfg.schedule_end)
@@ -1518,7 +1722,7 @@ async fn handle_add_direct(
                 kind: "direct".to_string(),
                 category: cat,
                 file_name: initial_name,
-                target: trimmed_url,
+                target: crate::ftp::redact_url_credentials(&trimmed_url),
                 mirrors: req.mirrors,
                 save_path: save_dir.display().to_string(),
                 status: st.to_string(),
@@ -1532,6 +1736,8 @@ async fn handle_add_direct(
                 concurrency,
                 auto_tune,
                 tuning_note: note.clone(),
+                priority: default_priority(),
+                scan_status: default_scan_status(),
                 speed_limit_mbps: req.speed_limit_mbps.unwrap_or(0.0).max(0.0),
                 resumable: true,
                 source,
@@ -1563,6 +1769,14 @@ async fn handle_add_direct(
             .write()
             .await
             .insert(id.clone(), SpeedLimiter::new(safe_limit));
+    }
+
+    if crate::ftp::is_ftp_url(&trimmed_url) && trimmed_url != crate::ftp::redact_url_credentials(&trimmed_url) {
+        state
+            .secret_urls
+            .write()
+            .await
+            .insert(id.clone(), trimmed_url.clone());
     }
 
     spawn_direct_job(
@@ -1623,13 +1837,19 @@ async fn api_extension_add(
             })),
         );
     }
-    if !is_magnet && !trimmed_url.starts_with("http://") && !trimmed_url.starts_with("https://") {
+    if !is_magnet
+        && !trimmed_url.starts_with("http://")
+        && !trimmed_url.starts_with("https://")
+        && !trimmed_url.starts_with("ftp://")
+    {
         return (
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "ok": false, "error": "Enter a valid http/https URL or magnet: link" })),
+            Json(serde_json::json!({ "ok": false, "error": "Enter a valid http/https/ftp URL or magnet: link" })),
         );
     }
-    if crate::hls::is_hls_url(&trimmed_url) && crate::hls::is_restricted_host(&trimmed_url) {
+    if (crate::hls::is_hls_url(&trimmed_url) || crate::dash::is_dash_url(&trimmed_url))
+        && crate::hls::is_restricted_host(&trimmed_url)
+    {
             return (
                 StatusCode::FORBIDDEN,
                 Json(serde_json::json!({
@@ -1808,7 +2028,40 @@ async fn api_pending_probe(
             })),
         );
     }
-    match probe_remote(&state.client, &p.url, &p.headers).await {
+    if crate::dash::is_dash_url(&p.url) {
+        let suggested = if p.file_name.to_ascii_lowercase().ends_with(".mpd") {
+            format!("{}.mp4", &p.file_name[..p.file_name.len() - 4])
+        } else {
+            p.file_name.clone()
+        };
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": true,
+                "info": {
+                    "total_size": 0,
+                    "accept_ranges": true,
+                    "dash": true,
+                    "file_name": suggested,
+                }
+            })),
+        );
+    }
+    if crate::ftp::is_ftp_url(&p.url) {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": true,
+                "info": {
+                    "total_size": 0,
+                    "accept_ranges": true,
+                    "file_name": p.file_name,
+                }
+            })),
+        );
+    }
+    let client = http_client(&state).await;
+    match probe_remote(&client, &p.url, &p.headers).await {
         Ok(info) => (
             StatusCode::OK,
             Json(serde_json::json!({ "ok": true, "info": info })),
@@ -1901,6 +2154,8 @@ async fn api_pull(
                 concurrency: conc,
                 auto_tune: false,
                 tuning_note: "Manifest verified pull".to_string(),
+                priority: default_priority(),
+                scan_status: default_scan_status(),
                 speed_limit_mbps: 0.0,
                 resumable: true,
                 source: "cloud".to_string(),
@@ -1974,13 +2229,15 @@ async fn api_pull(
         expected_sha256: None,
         limiter: Some(state.limiter.clone()),
         job_limiter: None,
+        auto_rename_on_conflict: false,
     };
     let manifest_src = req.manifest.trim().to_string();
     let id_task = id.clone();
 
+    let client_pull = http_client(&state).await;
     tokio::spawn(async move {
         let res = pull_manifest(
-            &state.client,
+            &client_pull,
             &manifest_src,
             &cfg.download_dir,
             &state.cache,
@@ -2078,10 +2335,17 @@ async fn api_job_resume(
             .get(&job.id)
             .cloned()
             .unwrap_or_default();
+        let full_url = state
+            .secret_urls
+            .read()
+            .await
+            .get(&job.id)
+            .cloned()
+            .unwrap_or(job.target);
         spawn_direct_job(
             state,
             job.id,
-            job.target,
+            full_url,
             Some(job.file_name),
             job.concurrency.clamp(1, 32),
             job.auto_tune,
@@ -2184,6 +2448,10 @@ async fn api_job_delete(
             let parent = p.parent().unwrap_or_else(|| std::path::Path::new("."));
             crate::hls::cleanup_hls_resume_dir(parent, &tgt, &fname);
         }
+        if crate::dash::is_dash_url(&tgt) {
+            let parent = p.parent().unwrap_or_else(|| std::path::Path::new("."));
+            crate::dash::cleanup_dash_resume_dir(parent, &tgt, &fname);
+        }
         if q.delete_file {
             if p.is_file() && std::fs::remove_file(&p).is_ok() {
                 deleted_file = true;
@@ -2195,6 +2463,7 @@ async fn api_job_delete(
         }
     }
     state.session_headers.write().await.remove(&id);
+    state.secret_urls.write().await.remove(&id);
     state.per_job_limiters.write().await.remove(&id);
     persist_jobs(&state).await;
     (
@@ -2291,7 +2560,8 @@ async fn api_fetch_metalink(
         );
     }
     let xml = if src.starts_with("http://") || src.starts_with("https://") {
-        match state.client.get(src).send().await {
+        let client = http_client(&state).await;
+        match client.get(src).send().await {
             Ok(resp) if resp.status().is_success() => match resp.text().await {
                 Ok(t) => t,
                 Err(e) => {
@@ -2439,13 +2709,18 @@ async fn api_job_update_url(
     Json(req): Json<UpdateUrlReq>,
 ) -> impl IntoResponse {
     let new_url = req.url.trim().to_string();
-    if !new_url.starts_with("http://") && !new_url.starts_with("https://") {
+    if !new_url.starts_with("http://")
+        && !new_url.starts_with("https://")
+        && !new_url.starts_with("ftp://")
+    {
         return (
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "ok": false, "error": "Enter a valid http/https URL" })),
+            Json(serde_json::json!({ "ok": false, "error": "Enter a valid http/https/ftp URL" })),
         );
     }
-    if crate::hls::is_hls_url(&new_url) && crate::hls::is_restricted_host(&new_url) {
+    if (crate::hls::is_hls_url(&new_url) || crate::dash::is_dash_url(&new_url))
+        && crate::hls::is_restricted_host(&new_url)
+    {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({
@@ -2454,16 +2729,24 @@ async fn api_job_update_url(
             })),
         );
     }
+    let redacted_new = crate::ftp::redact_url_credentials(&new_url);
     let maybe_job = {
         let mut list = state.jobs.write().await;
         if let Some(j) = list.iter_mut().find(|j| j.id == id) {
-            j.target = new_url.clone();
+            j.target = redacted_new.clone();
             j.message = "Download link refreshed".to_string();
             Some(j.clone())
         } else {
             None
         }
     };
+    if let Some(ref j) = maybe_job {
+        if crate::ftp::is_ftp_url(&new_url) && new_url != redacted_new {
+            state.secret_urls.write().await.insert(j.id.clone(), new_url.clone());
+        } else {
+            state.secret_urls.write().await.remove(&j.id);
+        }
+    }
     let Some(job) = maybe_job else {
         return (
             StatusCode::NOT_FOUND,
@@ -2524,7 +2807,7 @@ async fn api_jobs_pause_all(State(state): State<UiState>) -> impl IntoResponse {
 async fn api_jobs_resume_all(State(state): State<UiState>) -> impl IntoResponse {
     let cfg = state.cfg.read().await.clone();
     let max_active = cfg.max_active_downloads.max(1);
-    let (running, candidates): (usize, Vec<TrackedJob>) = {
+    let (running, mut candidates): (usize, Vec<TrackedJob>) = {
         let list = state.jobs.read().await;
         let run = list.iter().filter(|j| j.status == "running").count();
         let cands = list
@@ -2534,6 +2817,11 @@ async fn api_jobs_resume_all(State(state): State<UiState>) -> impl IntoResponse 
             .collect();
         (run, cands)
     };
+    candidates.sort_by_key(|j| match j.priority.as_str() {
+        "high" => 0u8,
+        "low" => 2u8,
+        _ => 1u8,
+    });
     let mut slots = max_active.saturating_sub(running);
     let mut resumed = 0usize;
     for job in candidates {
@@ -2547,10 +2835,17 @@ async fn api_jobs_resume_all(State(state): State<UiState>) -> impl IntoResponse 
             .get(&job.id)
             .cloned()
             .unwrap_or_default();
+        let full_url = state
+            .secret_urls
+            .read()
+            .await
+            .get(&job.id)
+            .cloned()
+            .unwrap_or(job.target);
         spawn_direct_job(
             state.clone(),
             job.id,
-            job.target,
+            full_url,
             Some(job.file_name),
             job.concurrency.clamp(1, 32),
             job.auto_tune,
@@ -2627,6 +2922,8 @@ async fn api_jobs_clear_all(
         p
     };
     state.session_headers.write().await.clear();
+    state.secret_urls.write().await.clear();
+    state.per_job_limiters.write().await.clear();
     let mut deleted_files = 0usize;
     for sp in paths {
         let p = PathBuf::from(&sp);
@@ -2674,10 +2971,17 @@ async fn api_jobs_bulk(
                             .get(&job.id)
                             .cloned()
                             .unwrap_or_default();
+                        let full_url = state
+                            .secret_urls
+                            .read()
+                            .await
+                            .get(&job.id)
+                            .cloned()
+                            .unwrap_or(job.target);
                         spawn_direct_job(
                             state.clone(),
                             job.id,
-                            job.target,
+                            full_url,
                             Some(job.file_name),
                             job.concurrency.clamp(1, 32),
                             job.auto_tune,
@@ -2720,8 +3024,12 @@ async fn api_jobs_bulk(
             };
             {
                 let mut sh = state.session_headers.write().await;
+                let mut su = state.secret_urls.write().await;
+                let mut lims = state.per_job_limiters.write().await;
                 for id in &req.ids {
                     sh.remove(id);
+                    su.remove(id);
+                    lims.remove(id);
                 }
             }
             for sp in paths {
@@ -2850,7 +3158,8 @@ async fn api_cloud_submit(
         zstd_level: req.zstd_level.unwrap_or(6),
         extract_subpath: req.extract_subpath.filter(|s| !s.trim().is_empty()),
     };
-    match submit_github_job(&state.client, &cfg, &job).await {
+    let client = http_client(&state).await;
+    match submit_github_job(&client, &cfg, &job).await {
         Ok(url) => (
             StatusCode::OK,
             Json(serde_json::json!({ "ok": true, "actions_url": url })),
@@ -2864,10 +3173,226 @@ async fn api_cloud_submit(
 
 async fn api_cloud_jobs(State(state): State<UiState>) -> Json<serde_json::Value> {
     let cfg = state.cfg.read().await.clone();
-    let runs = list_github_runs(&state.client, &cfg).await.ok();
-    let releases = list_github_releases(&state.client, &cfg).await.ok();
+    let client = http_client(&state).await;
+    let runs = list_github_runs(&client, &cfg).await.ok();
+    let releases = list_github_releases(&client, &cfg).await.ok();
     Json(serde_json::json!({
         "runs": runs.unwrap_or_default(),
         "releases": releases.unwrap_or_default(),
     }))
+}
+
+async fn api_check_update(State(state): State<UiState>) -> impl IntoResponse {
+    let current = env!("CARGO_PKG_VERSION");
+    let client = http_client(&state).await;
+    let url = "https://api.github.com/repos/avinashdet-debug/cloudbridge/releases/latest";
+    match client
+        .get(url)
+        .header("Accept", "application/vnd.github+json")
+        .timeout(std::time::Duration::from_secs(8))
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => {
+            if let Ok(json) = resp.json::<serde_json::Value>().await {
+                let tag = json.get("tag_name").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let latest = tag.trim_start_matches('v');
+                let html_url = json
+                    .get("html_url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("https://github.com/avinashdet-debug/cloudbridge/releases");
+                let update_available = !latest.is_empty() && is_newer_version(latest, current);
+                return (
+                    StatusCode::OK,
+                    Json(serde_json::json!({
+                        "ok": true,
+                        "current": current,
+                        "latest": latest,
+                        "update_available": update_available,
+                        "url": html_url,
+                    })),
+                );
+            }
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({ "ok": false, "error": "Invalid update response" })),
+            )
+        }
+        Ok(resp) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({ "ok": false, "error": format!("GitHub HTTP {}", resp.status()) })),
+        ),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        ),
+    }
+}
+
+fn is_newer_version(latest: &str, current: &str) -> bool {
+    let parse = |s: &str| -> Vec<u32> {
+        s.split('.').filter_map(|p| p.parse::<u32>().ok()).collect()
+    };
+    let l = parse(latest);
+    let c = parse(current);
+    for i in 0..3 {
+        let lv = *l.get(i).unwrap_or(&0);
+        let cv = *c.get(i).unwrap_or(&0);
+        if lv != cv {
+            return lv > cv;
+        }
+    }
+    false
+}
+
+async fn api_grab_page(
+    State(state): State<UiState>,
+    Json(req): Json<GrabPageReq>,
+) -> impl IntoResponse {
+    let target = req.url.trim();
+    if !target.starts_with("http://") && !target.starts_with("https://") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "Enter a valid http/https webpage URL" })),
+        );
+    }
+    let client = http_client(&state).await;
+    let resp = match client
+        .get(target)
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => r,
+        Ok(r) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({ "ok": false, "error": format!("Page returned HTTP {}", r.status()) })),
+            );
+        }
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+            );
+        }
+    };
+    let html = match resp.text().await {
+        Ok(t) => t,
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+            );
+        }
+    };
+    let links = crate::spider::extract_page_links(target, &html, req.ext_filter.as_deref());
+    (StatusCode::OK, Json(serde_json::json!({ "ok": true, "links": links })))
+}
+
+async fn api_job_priority(
+    State(state): State<UiState>,
+    Path(id): Path<String>,
+    Json(req): Json<JobPriorityReq>,
+) -> impl IntoResponse {
+    let prio = match req.priority.trim().to_ascii_lowercase().as_str() {
+        "high" => "high",
+        "low" => "low",
+        _ => "normal",
+    };
+    let found = {
+        let mut list = state.jobs.write().await;
+        if let Some(j) = list.iter_mut().find(|j| j.id == id) {
+            j.priority = prio.to_string();
+            true
+        } else {
+            false
+        }
+    };
+    if !found {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "ok": false, "error": "job not found" })),
+        );
+    }
+    persist_jobs(&state).await;
+    (StatusCode::OK, Json(serde_json::json!({ "ok": true, "priority": prio })))
+}
+
+async fn api_job_convert(
+    State(state): State<UiState>,
+    Path(id): Path<String>,
+    Json(req): Json<JobConvertReq>,
+) -> impl IntoResponse {
+    let save_path = {
+        let list = state.jobs.read().await;
+        list.iter().find(|j| j.id == id).map(|j| j.save_path.clone())
+    };
+    let Some(sp) = save_path else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "ok": false, "error": "job not found" })),
+        );
+    };
+    let fmt = req.format.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        crate::postprocess::convert_media(std::path::Path::new(&sp), &fmt)
+    })
+    .await;
+    match res {
+        Ok(Ok(out_path)) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": true,
+                "output_path": out_path.display().to_string(),
+                "file_name": out_path.file_name().and_then(|s| s.to_str()).unwrap_or(""),
+            })),
+        ),
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        ),
+    }
+}
+
+async fn api_job_scan(
+    State(state): State<UiState>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    let scanner = state.cfg.read().await.av_scanner_path.clone();
+    let save_path = {
+        let list = state.jobs.read().await;
+        list.iter().find(|j| j.id == id).map(|j| j.save_path.clone())
+    };
+    let Some(sp) = save_path else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "ok": false, "error": "job not found" })),
+        );
+    };
+    let outcome = tokio::task::spawn_blocking(move || {
+        crate::postprocess::scan_file(std::path::Path::new(&sp), &scanner)
+    })
+    .await
+    .unwrap_or_else(|e| crate::postprocess::ScanOutcome::Skipped(e.to_string()));
+    let (status_str, detail) = match outcome {
+        crate::postprocess::ScanOutcome::Clean => ("clean", "No threats detected"),
+        crate::postprocess::ScanOutcome::ThreatFound => ("threat", "Threat detected! Review file immediately."),
+        crate::postprocess::ScanOutcome::Skipped(_) => ("skipped", "Scanner unavailable or skipped"),
+    };
+    {
+        let mut list = state.jobs.write().await;
+        if let Some(j) = list.iter_mut().find(|j| j.id == id) {
+            j.scan_status = status_str.to_string();
+        }
+    }
+    persist_jobs(&state).await;
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "ok": true, "scan_status": status_str, "message": detail })),
+    )
 }

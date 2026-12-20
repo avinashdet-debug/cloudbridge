@@ -15,9 +15,9 @@ Ready-to-submit **WinGet v1.9.0** manifests are located in `packaging/winget/`:
 2. Install WinGet Create (`winget install Microsoft.WingetCreate`) or open a PR manually:
    - Fork `https://github.com/microsoft/winget-pkgs`
    - Copy `packaging/winget/*.yaml` into:
-     `manifests/a/AvinashV/CloudBridge/0.6.0/`
+     `manifests/a/AvinashV/CloudBridge/0.7.0/`
    - Commit and open a Pull Request titled:
-     `New package: AvinashV.CloudBridge version 0.6.0`
+     `New package: AvinashV.CloudBridge version 0.7.0`
 3. Once merged, users can install and update via:
    ```powershell
    winget install AvinashV.CloudBridge

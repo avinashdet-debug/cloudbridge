@@ -1,5 +1,5 @@
 #define MyAppName "CloudBridge"
-#define MyAppVersion "0.6.0"
+#define MyAppVersion "0.7.0"
 #define MyAppPublisher "Avinash V"
 #define MyAppURL "https://github.com/avinashdet-debug/cloudbridge"
 #define MyAppExeName "cloudbridge.exe"

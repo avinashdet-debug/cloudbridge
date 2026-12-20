@@ -96,7 +96,7 @@ async function loadDetected() {
         <div class="job-row">
           <div style="min-width:0">
             <div class="job-name">${escapeHtml(it.name)}</div>
-            <div class="muted">${it.type === "hls" ? "HLS Stream" : `${it.type} · ${fmtBytes(it.size)}`}</div>
+            <div class="muted">${it.type === "hls" ? "HLS Stream" : it.type === "dash" ? "DASH Stream" : `${it.type} · ${fmtBytes(it.size)}`}</div>
           </div>
           <button class="btn mini" data-idx="${idx}">Get</button>
         </div>

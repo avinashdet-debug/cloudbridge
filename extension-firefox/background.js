@@ -32,11 +32,21 @@ function isHlsUrl(url) {
   return noQ.endsWith(".m3u8");
 }
 
-function guessHlsName(url) {
+function isDashUrl(url) {
+  if (!url) return false;
+  const noQ = String(url).split(/[?#]/)[0].toLowerCase();
+  return noQ.endsWith(".mpd");
+}
+
+function isStreamUrl(url) {
+  return isHlsUrl(url) || isDashUrl(url);
+}
+
+function guessStreamName(url) {
   const base = guessName(url);
-  if (base.toLowerCase().endsWith(".m3u8")) {
-    return `${base.slice(0, -5)}.mp4`;
-  }
+  const lower = base.toLowerCase();
+  if (lower.endsWith(".m3u8")) return `${base.slice(0, -5)}.mp4`;
+  if (lower.endsWith(".mpd")) return `${base.slice(0, -4)}.mp4`;
   return base.includes(".") ? base : `${base}.mp4`;
 }
 
@@ -54,12 +64,17 @@ chrome.runtime.onInstalled.addListener(() => {
       title: "Download with CloudBridge (Fast)",
       contexts: ["link", "image", "video", "audio"],
     });
+    chrome.contextMenus.create({
+      id: "cloudbridge-grab-page",
+      title: "Grab All Page Links (CloudBridge)",
+      contexts: ["page"],
+    });
   });
 });
 
 function isCapturableUrl(url) {
   if (!url) return false;
-  return url.startsWith("http://") || url.startsWith("https://");
+  return url.startsWith("http://") || url.startsWith("https://") || url.startsWith("ftp://");
 }
 
 function filenameFromPath(fullPath) {
@@ -178,6 +193,8 @@ chrome.webRequest.onHeadersReceived.addListener(
       else if (k === "content-disposition") disp = (h.value || "").toLowerCase();
     }
     const isHls = isHlsUrl(details.url);
+    const isDash = isDashUrl(details.url);
+    const isStream = isHls || isDash;
     const isMedia = ct.startsWith("video/") || ct.startsWith("audio/");
     const isDownload =
       disp.includes("attachment") ||
@@ -187,18 +204,18 @@ chrome.webRequest.onHeadersReceived.addListener(
       ct.includes("application/x-rar") ||
       ct.includes("application/pdf");
 
-    if (isHls || (isMedia && len >= 512 * 1024) || (isDownload && len >= MIN_SNIFF_BYTES)) {
+    if (isStream || (isMedia && len >= 512 * 1024) || (isDownload && len >= MIN_SNIFF_BYTES)) {
       const list = detectedByTab.get(details.tabId) || [];
       if (!list.some((x) => x.url === details.url)) {
         const entry = {
           url: details.url,
-          name: isHls ? guessHlsName(details.url) : guessName(details.url),
-          size: isHls ? 0 : len,
-          type: isHls ? "hls" : isMedia ? "media" : "file",
+          name: isStream ? guessStreamName(details.url) : guessName(details.url),
+          size: isStream ? 0 : len,
+          type: isHls ? "hls" : isDash ? "dash" : isMedia ? "media" : "file",
           referer: initiatorUrl,
         };
         list.unshift(entry);
-        if (list.length > 10) list.pop();
+        if (list.length > 12) list.pop();
         detectedByTab.set(details.tabId, list);
         updateBadge(details.tabId);
       }
@@ -225,7 +242,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     sendResponse({ items: (tabId >= 0 && detectedByTab.get(tabId)) || [] });
     return true;
   }
-  if (msg && msg.type === "GET_BEST_HLS") {
+  if (msg && (msg.type === "GET_BEST_HLS" || msg.type === "GET_BEST_STREAM")) {
     const tabId = msg.tabId ?? sender?.tab?.id;
     const pageUrl = sender?.tab?.url || msg.pageUrl || "";
     if (tabId < 0 || isBlockedHost(pageUrl)) {
@@ -233,15 +250,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return true;
     }
     const items = detectedByTab.get(tabId) || [];
-    const hlsItems = items.filter((x) => x.type === "hls" && !isBlockedHost(x.url));
-    // Prefer master/index playlists over segment-only variants if multiple detected.
+    const streams = items.filter(
+      (x) => (x.type === "hls" || x.type === "dash") && !isBlockedHost(x.url)
+    );
+    // Prefer master/index/manifest playlists over variant segments.
     const best =
-      hlsItems.find((x) => /master|playlist|index/i.test(x.url)) || hlsItems[0] || null;
+      streams.find((x) => /master|playlist|index|manifest/i.test(x.url)) || streams[0] || null;
     sendResponse({ item: best });
     return true;
   }
   if (msg && msg.type === "SEND_URL") {
-    if (isHlsUrl(msg.url) && isBlockedHost(msg.url)) {
+    if (isStreamUrl(msg.url) && isBlockedHost(msg.url)) {
       sendResponse({ ok: false, error: "Excluded domain" });
       return true;
     }
@@ -254,11 +273,37 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
 // Right-click menu handler with session headers
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  if (info.menuItemId === "cloudbridge-grab-page") {
+    const pageUrl = info.pageUrl || tab?.url || "";
+    if (!pageUrl.startsWith("http://") && !pageUrl.startsWith("https://")) return;
+    try {
+      const r = await fetch(`${API_BASE}/api/grab-page`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: pageUrl }),
+      });
+      const d = await r.json();
+      const links = (d && d.links) || [];
+      if (!links.length) {
+        notify("CloudBridge Site Grabber", "No downloadable files found on this page.");
+        return;
+      }
+      await fetch(`${API_BASE}/api/fetch/batch`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ urls: links.map((l) => l.url), auto_tune: true }),
+      });
+      notify("CloudBridge Site Grabber", `Queued ${links.length} file(s) from page!`);
+    } catch {
+      notify("CloudBridge Offline", "Start CloudBridge first, then try again.");
+    }
+    return;
+  }
   if (info.menuItemId !== "cloudbridge-download") return;
   const url = info.linkUrl || info.srcUrl;
   if (!isCapturableUrl(url)) return;
-  if (isHlsUrl(url) && isBlockedHost(url)) {
-    notify("Excluded Domain", "This site is excluded from CloudBridge HLS downloads.");
+  if (isStreamUrl(url) && isBlockedHost(url)) {
+    notify("Excluded Domain", "This site is excluded from CloudBridge stream downloads.");
     return;
   }
   try {

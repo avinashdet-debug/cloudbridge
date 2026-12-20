@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "CloudBridge Downloader",
-  "version": "0.6.0",
-  "description": "Session-aware download capture, Download File Info popup, floating download button over direct videos and standard HLS streams, large-file sniffer badge, and multi-thread CloudBridge routing.",
+  "version": "0.7.0",
+  "description": "Session-aware download capture, Download File Info popup, floating button for direct/HLS/DASH videos, Site Grabber, and multi-thread CloudBridge routing.",
   "permissions": [
     "downloads",
     "contextMenus",

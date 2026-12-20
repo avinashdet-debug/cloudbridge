@@ -166,6 +166,7 @@ pub struct DownloadOptions {
     pub expected_sha256: Option<String>,
     pub limiter: Option<Arc<SpeedLimiter>>,
     pub job_limiter: Option<Arc<SpeedLimiter>>,
+    pub auto_rename_on_conflict: bool,
 }
 
 impl Default for DownloadOptions {
@@ -182,6 +183,7 @@ impl Default for DownloadOptions {
             expected_sha256: None,
             limiter: None,
             job_limiter: None,
+            auto_rename_on_conflict: false,
         }
     }
 }
@@ -395,7 +397,7 @@ pub fn classify_category(file_name: &str, content_type: Option<&str>) -> String 
 
     if matches!(
         ext,
-        "mp4" | "mkv" | "webm" | "avi" | "mov" | "flv" | "mp3" | "wav" | "flac" | "m4a" | "ogg" | "m3u8" | "ts" | "m4s"
+        "mp4" | "mkv" | "webm" | "avi" | "mov" | "flv" | "mp3" | "wav" | "flac" | "m4a" | "ogg" | "m3u8" | "mpd" | "ts" | "m4s"
     ) || ct.starts_with("video/")
         || ct.starts_with("audio/")
     {
@@ -420,7 +422,11 @@ pub fn classify_category(file_name: &str, content_type: Option<&str>) -> String 
 }
 
 pub fn build_http_client() -> Result<Client> {
-    let client = Client::builder()
+    build_http_client_with_proxy(None)
+}
+
+pub fn build_http_client_with_proxy(proxy_url: Option<&str>) -> Result<Client> {
+    let mut builder = Client::builder()
         .user_agent(concat!(
             "CloudBridge/",
             env!("CARGO_PKG_VERSION"),
@@ -429,9 +435,14 @@ pub fn build_http_client() -> Result<Client> {
         .connect_timeout(Duration::from_secs(12))
         .tcp_nodelay(true)
         .tcp_keepalive(Duration::from_secs(20))
-        .pool_max_idle_per_host(64)
-        .build()
-        .context("failed building HTTP client")?;
+        .pool_max_idle_per_host(64);
+    if let Some(raw) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+        if !raw.starts_with("http://") && !raw.starts_with("https://") {
+            anyhow::bail!("Proxy URL must start with http:// or https://");
+        }
+        builder = builder.proxy(reqwest::Proxy::all(raw).context("invalid proxy URL")?);
+    }
+    let client = builder.build().context("failed building HTTP client")?;
     Ok(client)
 }
 
@@ -722,12 +733,26 @@ pub async fn download_direct(
         (0..sources.len()).map(|_| AtomicUsize::new(0)).collect(),
     );
 
-    let file_name = opts
+    let raw_file_name = opts
         .output_name
         .as_deref()
         .map(sanitize_filename)
         .or(probe.suggested_name)
         .unwrap_or_else(|| "download.bin".to_string());
+
+    // Auto-rename only when a completed file already exists and we are NOT resuming its .part file.
+    let resuming_same = out_dir.join(format!("{}.part", raw_file_name)).exists();
+    let file_name = if opts.auto_rename_on_conflict && !resuming_same {
+        crate::sysinfo::resolve_unique_filename(out_dir, &raw_file_name)
+    } else {
+        raw_file_name
+    };
+
+    if let Some(sz) = probe.total_size {
+        if !resuming_same {
+            crate::sysinfo::ensure_disk_space(out_dir, sz)?;
+        }
+    }
 
     let final_path = out_dir.join(&file_name);
     let part_path = out_dir.join(format!("{}.part", file_name));

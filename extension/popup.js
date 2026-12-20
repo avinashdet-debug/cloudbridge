@@ -90,20 +90,20 @@ async function loadDetected() {
       return;
     }
     detectedCard.style.display = "block";
-    detectedList.innerHTML = items
-      .map(
-        (it, idx) => `
-      <div class="job">
-        <div class="job-row">
-          <div style="min-width:0">
-            <div class="job-name">${escapeHtml(it.name)}</div>
-            <div class="muted">${it.type === "hls" ? "HLS Stream" : it.type === "dash" ? "DASH Stream" : `${it.type} · ${fmtBytes(it.size)}`}</div>
-          </div>
-          <button class="btn mini" data-idx="${idx}">Get</button>
-        </div>
-      </div>`
-      )
-      .join("");
+    detectedList.replaceChildren(...items.map((it, idx) => {
+      const job = element("div", "job");
+      const row = element("div", "job-row");
+      const info = document.createElement("div");
+      info.style.minWidth = "0";
+      const label = it.type === "hls" ? "HLS Stream" : it.type === "dash"
+        ? "DASH Stream" : String(it.type) + " · " + fmtBytes(it.size);
+      info.append(element("div", "job-name", it.name), element("div", "muted", label));
+      const button = element("button", "btn mini", "Get");
+      button.dataset.idx = String(idx);
+      row.append(info, button);
+      job.append(row);
+      return job;
+    }));
     detectedList.querySelectorAll("button[data-idx]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const it = items[parseInt(btn.dataset.idx, 10)];
@@ -133,18 +133,18 @@ async function refresh() {
       jobsList.innerHTML = '<div class="muted">No active transfers.</div>';
       return;
     }
-    jobsList.innerHTML = jobs
-      .map(
-        (j) => `
-      <div class="job">
-        <div class="job-name">${escapeHtml(j.file_name)}</div>
-        <div class="muted">${j.status} · ${(j.progress_pct || 0).toFixed(0)}%${
-          j.status === "running" ? ` · ${(j.speed_mbps || 0).toFixed(1)} Mbps` : ""
-        }</div>
-        <div class="bar"><div style="width:${Math.min(100, j.progress_pct || 0).toFixed(1)}%"></div></div>
-      </div>`
-      )
-      .join("");
+    jobsList.replaceChildren(...jobs.map((j) => {
+      const job = element("div", "job");
+      const pct = Math.max(0, Math.min(100, Number(j.progress_pct) || 0));
+      const speed = j.status === "running" ? " · " + (Number(j.speed_mbps) || 0).toFixed(1) + " Mbps" : "";
+      const bar = element("div", "bar");
+      const fill = document.createElement("div");
+      fill.style.width = pct.toFixed(1) + "%";
+      bar.append(fill);
+      job.append(element("div", "job-name", j.file_name),
+        element("div", "muted", j.status + " · " + pct.toFixed(0) + "%" + speed), bar);
+      return job;
+    }));
   } catch {
     statusPill.textContent = "Offline";
     statusPill.classList.remove("on");
@@ -152,14 +152,11 @@ async function refresh() {
   }
 }
 
-function escapeHtml(s) {
-  return String(s || "").replace(/[&<>"']/g, (c) => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#39;",
-  })[c]);
+function element(tag, className, text = "") {
+  const node = document.createElement(tag);
+  node.className = className;
+  node.textContent = text;
+  return node;
 }
 
 loadDetected();

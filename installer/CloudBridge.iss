@@ -3,6 +3,9 @@
 #define MyAppPublisher "Avinash V"
 #define MyAppURL "https://github.com/avinashdet-debug/cloudbridge"
 #define MyAppExeName "cloudbridge.exe"
+#ifndef PayloadExe
+#define PayloadExe "..\target\release\cloudbridge.exe"
+#endif
 ; After publishing to the official stores, paste your store IDs below so browsers
 ; auto-prompt to enable the extension on next launch via documented external registry keys:
 #define ChromeStoreExtId ""
@@ -47,7 +50,7 @@ Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription
 Name: "magnetproto"; Description: "Register CloudBridge as handler for magnet: links (optional)"; GroupDescription: "Protocol integration:"; Flags: unchecked
 
 [Files]
-Source: "..\target\release\cloudbridge.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PayloadExe}"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
 Source: "..\Start-CloudBridge-Hidden.vbs"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\Start-CloudBridge-Background.vbs"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\Start-CloudBridge.bat"; DestDir: "{app}"; Flags: ignoreversion

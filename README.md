@@ -63,7 +63,7 @@ Multi-segment acceleration · Adaptive auto-tuning · Browser extensions · LAN/
 - **Live System Tray Tooltip** — hover over the tray icon beside the clock to see live progress percentage, active count, and Mbps speed.
 - **Optional BitTorrent / `magnet:` Engine** — compile with `--features torrent` (powered by pure-Rust `librqbit`) for legal, open-source torrents like Linux ISOs and public datasets.
 - **Automated Test Suite** — `23` `cargo test` unit and integration tests run in GitHub Actions CI covering Range integrity, `200 OK` rejection, Clipboard URL filtering, Domain Speed Memory, Latency-Aware Auto-QoS, resumable HLS & DASH, FTP `REST` resume, multi-level Site Grabber, Metalink parsing, manifest traversal guards, and Windows filename sanitization.
-- **WinGet & Code Signing Ready** — includes validated WinGet v1.9.0 manifests (`packaging/winget/`) and a SignPath Foundation workflow template (see `packaging/SIGNING_AND_WINGET.md`).
+- **WinGet & Code Signing Ready** — includes validated WinGet v1.9.0 manifests (`packaging/winget/`) and a SignPath signing workflow with signature and timestamp checks (see `packaging/SIGNING_AND_WINGET.md`).
 - **Completion Chime** — optional subtle audio alert and toast notification when a transfer finishes.
 
 ### All-Browser Extension Support

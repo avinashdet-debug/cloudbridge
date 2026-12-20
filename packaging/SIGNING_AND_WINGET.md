@@ -27,19 +27,22 @@ Ready-to-submit **WinGet v1.9.0** manifests are located in `packaging/winget/`:
 
 ---
 
-## 2. Free Open-Source Code Signing via SignPath Foundation
+## 2. Windows release signing
 
-SignPath Foundation offers free Authenticode code signing for approved open-source projects (removes Windows SmartScreen warnings).
+[SignPath Foundation](https://signpath.org/) requires approval for the project.
+Configure its GitHub integration for this repository and a `release-signing`
+policy that accepts both ZIP inputs. The first contains `standard.exe` and
+`torrent.exe`. The second contains the Inno Setup installer. Each executable
+needs an Authenticode signature with a trusted timestamp.
 
-### Steps
-1. Apply at [https://signpath.org/](https://signpath.org/) using your public MIT repository:
-   `https://github.com/avinashdet-debug/cloudbridge`
-2. Once approved, create a `release-signing` policy linked to this GitHub repo.
-3. Add these repository **Secrets** under GitHub → Settings → Secrets and variables → Actions:
-   - `SIGNPATH_API_TOKEN`
-   - `SIGNPATH_ORGANIZATION_ID`
-4. Optional repository **Variable**:
-   - `SIGNPATH_PROJECT_SLUG` (defaults to `cloudbridge`)
-5. Run the **SignPath Release Signing** workflow (`.github/workflows/signpath-release.yml`) with the build artifact ID from `Build & Release Binaries`.
+Set the Actions secrets `SIGNPATH_API_TOKEN` and `SIGNPATH_ORGANIZATION_ID`.
+The Actions variable `SIGNPATH_PROJECT_SLUG` defaults to `cloudbridge`.
+Use **Build & Release Binaries** on the intended main commit to rehearse signing.
+The workflow submits artifact IDs from the current build and verifies both
+applications before building and signing the installer.
 
-*(Until SignPath secrets are added, the signing workflow safely skips without breaking CI.)*
+Without both secrets, ordinary pushes run unsigned build tests and report
+a skipped signing job. Manual builds and version tags fail if signing is
+unavailable. A tag can publish only the verified Windows artifact, after
+the Linux and macOS builds pass. Never distribute the unsigned staging files.
+Use the installer checksum from the signed release for a new WinGet submission.

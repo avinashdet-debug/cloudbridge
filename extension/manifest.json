@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "CloudBridge Downloader",
-  "version": "0.9.1",
-  "description": "Session-aware download capture, Download File Info popup, floating button for direct/HLS/DASH videos, Site Grabber, and multi-thread CloudBridge routing.",
+  "version": "0.9.2",
+  "description": "Send downloads and media links to CloudBridge on Windows, review file details, and track transfer progress.",
   "permissions": [
     "downloads",
     "contextMenus",
@@ -22,8 +22,12 @@
   },
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
-      "js": ["content.js"],
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "content.js"
+      ],
       "run_at": "document_idle",
       "all_frames": true
     }

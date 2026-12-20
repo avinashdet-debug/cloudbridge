@@ -1,21 +1,22 @@
 # Browser Store Publishing Guide (Auto-Prompt & Auto-Updates)
 
-Publishing CloudBridge's bundled extension to the official browser stores removes manual `Developer mode -> Load unpacked` steps forever: browsers prompt users to enable it automatically and silently push updates.
+Prepare unpacked extensions for review. Each browser store requires a publisher account and review.
+The unsigned Firefox ZIP is for submission to Mozilla.
 
 ## Packages to Upload
 Build both store packages with:
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File installer\Build-Extension-Packages.ps1
 ```
-- **Chrome Web Store** (one-time $5 developer fee) & **Microsoft Edge Add-ons** (free): `dist\cloudbridge-chromium-v0.9.1.zip`
-- **Firefox Add-ons / AMO** (free): `dist\cloudbridge-firefox-v0.9.1.xpi`
+- **Chrome Web Store** (one-time $5 developer fee) & **Microsoft Edge Add-ons** (free): `dist\cloudbridge-chromium-v0.9.2.zip`
+- **Firefox Add-ons / AMO** (free): `dist\cloudbridge-firefox-v0.9.2.zip`
 
 ## Copy-Paste Listing Metadata
 - **Name:** `CloudBridge Downloader`
 - **Summary (≤132 chars):** `Open-source browser capture, multi-thread acceleration, non-DRM HLS/DASH video button, magnet capture & Site Grabber for CloudBridge.`
 - **Category:** Productivity / Tools
 - **Homepage / Support URL:** `https://github.com/avinashdet-debug/cloudbridge`
-- **Privacy Policy:** Runs 100% locally against `http://127.0.0.1:8787`. No analytics, no telemetry, no third-party servers. Session cookies/headers forwarded to the local desktop app stay strictly in RAM and are never written to disk.
+- **Privacy Policy:** https://github.com/avinashdet-debug/cloudbridge/blob/main/store-assets/PRIVACY.md
 
 ## Permission Justifications (for Store Review)
 - `downloads`: Intercepts browser downloads to forward them to the local CloudBridge desktop app (`127.0.0.1:8787`) and cancels/resumes based on user choice.

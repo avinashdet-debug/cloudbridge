@@ -1,12 +1,19 @@
 {
   "manifest_version": 3,
   "name": "CloudBridge Downloader",
-  "version": "0.9.1",
-  "description": "Session-aware download capture, Download File Info popup, floating button for direct/HLS/DASH videos, Site Grabber, and multi-thread CloudBridge routing (Firefox, Zen, LibreWolf, Floorp).",
+  "version": "0.9.2",
+  "description": "Send downloads and media links to CloudBridge on Windows, review file details, and track transfer progress.",
   "browser_specific_settings": {
     "gecko": {
       "id": "cloudbridge@avinashv.dev",
-      "strict_min_version": "109.0"
+      "strict_min_version": "142.0",
+      "data_collection_permissions": {
+        "required": [
+          "browsingActivity",
+          "websiteContent",
+          "websiteActivity"
+        ]
+      }
     }
   },
   "permissions": [
@@ -24,12 +31,18 @@
     "<all_urls>"
   ],
   "background": {
-    "scripts": ["background.js"]
+    "scripts": [
+      "background.js"
+    ]
   },
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
-      "js": ["content.js"],
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "content.js"
+      ],
       "run_at": "document_idle",
       "all_frames": true
     }

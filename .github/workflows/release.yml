@@ -30,6 +30,16 @@ jobs:
       - name: Check dashboard and browser extensions
         run: node --test tests/browser.test.cjs
 
+      - name: Package browser extensions for review
+        shell: pwsh
+        run: ./installer/Build-Extension-Packages.ps1 -OutputDirectory "$PWD/store-packages"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: browser-store-submissions
+          path: store-packages/*.zip
+          if-no-files-found: error
+
       - name: Build Windows release binary
         run: cargo build --release --locked
 
@@ -135,21 +145,25 @@ jobs:
           name: cloudbridge-windows-x64-full-torrent
           path: release_out/*
 
+  sign-windows:
+    needs: [build-windows, build-windows-torrent]
+    uses: ./.github/workflows/signpath-release.yml
+    permissions:
+      contents: read
+      actions: read
+    secrets:
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+      SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+
   publish-release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-windows, build-windows-torrent]
+    needs: [sign-windows, build-linux, build-macos]
     runs-on: windows-latest
     steps:
-      - name: Download standard Windows artifacts
+      - name: Download verified Windows artifacts
         uses: actions/download-artifact@v4
         with:
-          name: cloudbridge-windows-x64
-          path: release_out
-
-      - name: Download full-torrent Windows artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: cloudbridge-windows-x64-full-torrent
+          name: verified-windows-release
           path: release_out
 
       - name: Publish GitHub Release (on tag push)

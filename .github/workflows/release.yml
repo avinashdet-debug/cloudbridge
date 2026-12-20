@@ -141,7 +141,7 @@ jobs:
         run: |
           $files = (Get-ChildItem -Path "release_out" -File).FullName
           $tag = "${{ github.ref_name }}"
-          gh release create $tag @files --title "CloudBridge $tag" --generate-notes
+          gh release create $tag @files --repo "${{ github.repository }}" --title "CloudBridge $tag" --generate-notes
 
   build-linux:
     runs-on: ubuntu-latest

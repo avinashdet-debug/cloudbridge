@@ -181,6 +181,8 @@ struct GrabPageReq {
     url: String,
     #[serde(default)]
     ext_filter: Option<String>,
+    #[serde(default)]
+    crawl_depth: Option<u8>, // 1 (default) or 2 (same-origin subpages)
 }
 
 #[derive(Debug, Deserialize)]
@@ -205,6 +207,7 @@ struct SettingsUpdateReq {
     auto_concurrency: Option<bool>,
     auto_qos: Option<bool>,
     tail_hedging: Option<bool>,
+    clipboard_watch: Option<bool>,
     speed_limit_mbps: Option<f64>,
     auto_resume_online: Option<bool>,
     schedule_enabled: Option<bool>,
@@ -317,6 +320,9 @@ pub async fn serve_ui(
 
     // Background scheduler + Wi-Fi reconnect auto-resume loop.
     spawn_scheduler_and_resume_watcher(state.clone());
+
+    // Opt-in Windows clipboard URL watcher (0% CPU when disabled or unchanged).
+    spawn_clipboard_watcher(state.clone());
 
     // Optional PIN-protected phone remote control listener on port + 1 (0.0.0.0).
     let remote_state = state.clone();
@@ -674,12 +680,27 @@ fn focus_existing_app_window() -> bool {
     false
 }
 
+static LAST_APP_WINDOW_LAUNCH: std::sync::OnceLock<std::sync::Mutex<Option<std::time::Instant>>> =
+    std::sync::OnceLock::new();
+
 pub fn open_sized_app_window(url: &str, width: u32, height: u32, profile_name: &str) {
     #[cfg(target_os = "windows")]
     {
-        // Reuse existing dashboard window instead of spawning duplicate taskbar icons.
-        if profile_name == "app_window" && focus_existing_app_window() {
-            return;
+        if profile_name == "app_window" {
+            // Reuse existing dashboard window instead of spawning duplicate taskbar icons.
+            if focus_existing_app_window() {
+                return;
+            }
+            // Debounce rapid back-to-back launches while Edge is still painting its window title.
+            let lock = LAST_APP_WINDOW_LAUNCH.get_or_init(|| std::sync::Mutex::new(None));
+            if let Ok(mut last) = lock.lock() {
+                if let Some(t) = *last {
+                    if t.elapsed() < std::time::Duration::from_secs(4) {
+                        return;
+                    }
+                }
+                *last = Some(std::time::Instant::now());
+            }
         }
         let candidates = [
             r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
@@ -696,12 +717,17 @@ pub fn open_sized_app_window(url: &str, width: u32, height: u32, profile_name: &
                 .arg("--no-default-browser-check")
                 .arg("--disable-background-mode")
                 .arg("--disable-session-crashed-bubble")
+                .arg("--hide-crash-restore-bubble")
+                .arg("--disk-cache-size=1048576")
                 .arg("--disable-features=msEdgeStartupBoost,Translate");
             if let Some(local) = dirs::data_local_dir() {
                 let app_profile = local.join("CloudBridge").join(profile_name);
-                // Prevent Edge/Chrome from ever restoring stale expired confirm dialogs.
-                if profile_name == "confirm_window" {
-                    let _ = std::fs::remove_dir_all(app_profile.join("Default").join("Sessions"));
+                // Always clear saved session files so Edge/Chrome never re-opens stacked duplicate
+                // app or confirm windows after restart/updates.
+                let def_dir = app_profile.join("Default");
+                let _ = std::fs::remove_dir_all(def_dir.join("Sessions"));
+                for stale in ["Current Session", "Current Tabs", "Last Session", "Last Tabs"] {
+                    let _ = std::fs::remove_file(def_dir.join(stale));
                 }
                 let _ = std::fs::create_dir_all(&app_profile);
                 cmd.arg(format!("--user-data-dir={}", app_profile.display()));
@@ -749,7 +775,12 @@ fn apply_cors(headers: &mut axum::http::HeaderMap, origin: &str) {
         );
         headers.insert(
             header::ACCESS_CONTROL_ALLOW_HEADERS,
-            HeaderValue::from_static("Content-Type"),
+            HeaderValue::from_static("Content-Type, Access-Control-Request-Private-Network"),
+        );
+        // Required by Chromium Local Network Access / Private Network Access (Chrome 142+).
+        headers.insert(
+            axum::http::HeaderName::from_static("access-control-allow-private-network"),
+            HeaderValue::from_static("true"),
         );
     }
 }
@@ -778,6 +809,9 @@ fn detect_extension_dir() -> String {
 }
 
 fn guess_name_from_url(url: &str) -> String {
+    if crate::torrent::is_magnet_or_torrent(url) && url.trim().to_ascii_lowercase().starts_with("magnet:?") {
+        return crate::torrent::guess_magnet_name(url);
+    }
     let no_q = url.split(['?', '#']).next().unwrap_or(url);
     let last = no_q.rsplit('/').next().unwrap_or("");
     let decoded = percent_decode(last);
@@ -869,6 +903,7 @@ async fn api_status(State(state): State<UiState>) -> Json<serde_json::Value> {
         "auto_concurrency": cfg.auto_concurrency,
         "auto_qos": cfg.auto_qos,
         "tail_hedging": cfg.tail_hedging,
+        "clipboard_watch": cfg.clipboard_watch,
         "qos_note": qos_note,
         "qos_factor": qos_factor,
         "learned_hosts": learned_hosts,
@@ -912,6 +947,7 @@ async fn api_settings_get(State(state): State<UiState>) -> Json<serde_json::Valu
         "auto_concurrency": cfg.auto_concurrency,
         "auto_qos": cfg.auto_qos,
         "tail_hedging": cfg.tail_hedging,
+        "clipboard_watch": cfg.clipboard_watch,
         "speed_limit_mbps": cfg.speed_limit_mbps,
         "auto_resume_online": cfg.auto_resume_online,
         "schedule_enabled": cfg.schedule_enabled,
@@ -958,6 +994,9 @@ async fn api_settings_set(
         }
         if let Some(th) = req.tail_hedging {
             cfg.tail_hedging = th;
+        }
+        if let Some(cw) = req.clipboard_watch {
+            cfg.clipboard_watch = cw;
         }
         if let Some(lim) = req.speed_limit_mbps {
             let safe = if lim.is_finite() && lim > 0.0 {
@@ -1085,6 +1124,7 @@ async fn api_settings_set(
             "auto_concurrency": snapshot.auto_concurrency,
             "auto_qos": snapshot.auto_qos,
             "tail_hedging": snapshot.tail_hedging,
+            "clipboard_watch": snapshot.clipboard_watch,
             "speed_limit_mbps": snapshot.speed_limit_mbps,
             "auto_resume_online": snapshot.auto_resume_online,
             "schedule_enabled": snapshot.schedule_enabled,
@@ -2014,6 +2054,7 @@ async fn api_extension_add(
         state.pending.write().await.insert(pid.clone(), entry);
 
         let confirm_url = format!("http://127.0.0.1:{}/confirm?id={}", state.port, pid);
+        println!("[CloudBridge] Extension capture popup opened: {}", entry_name_log(&state, &pid).await);
         open_sized_app_window(&confirm_url, 560, 420, "confirm_window");
 
         return (
@@ -2105,6 +2146,25 @@ async fn api_pending_probe(
             Json(serde_json::json!({ "ok": false, "error": "not found" })),
         );
     };
+    if crate::torrent::is_magnet_or_torrent(&p.url) {
+        let suggested = if p.url.trim().to_ascii_lowercase().starts_with("magnet:?") {
+            crate::torrent::guess_magnet_name(&p.url)
+        } else {
+            p.file_name.clone()
+        };
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": true,
+                "info": {
+                    "total_size": 0,
+                    "accept_ranges": true,
+                    "torrent": true,
+                    "file_name": suggested,
+                }
+            })),
+        );
+    }
     if crate::hls::is_hls_url(&p.url) {
         let suggested = if p.file_name.to_ascii_lowercase().ends_with(".m3u8") {
             format!("{}.mp4", &p.file_name[..p.file_name.len() - 5])
@@ -3394,8 +3454,103 @@ async fn api_grab_page(
             );
         }
     };
-    let links = crate::spider::extract_page_links(target, &html, req.ext_filter.as_deref());
-    (StatusCode::OK, Json(serde_json::json!({ "ok": true, "links": links })))
+    let mut links = crate::spider::extract_page_links(target, &html, req.ext_filter.as_deref());
+    let mut pages_scanned = 1usize;
+    let depth = req.crawl_depth.unwrap_or(1).clamp(1, 2);
+    if depth == 2 {
+        let base_host = url::Url::parse(target)
+            .ok()
+            .and_then(|u| u.host_str().map(|s| s.to_ascii_lowercase()));
+        let subpages = crate::spider::extract_same_origin_subpages(target, &html, 8);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+        let mut seen: std::collections::HashSet<String> =
+            links.iter().map(|l| l.url.clone()).collect();
+        for sub in subpages {
+            if links.len() >= 300 || std::time::Instant::now() >= deadline {
+                break;
+            }
+            if let Ok(r) = client
+                .get(&sub)
+                .timeout(std::time::Duration::from_secs(4))
+                .send()
+                .await
+            {
+                if !r.status().is_success() {
+                    continue;
+                }
+                // Refuse redirects that escape the original host.
+                let final_host = r.url().host_str().map(|s| s.to_ascii_lowercase());
+                if final_host != base_host {
+                    continue;
+                }
+                let final_url = r.url().to_string();
+                if let Ok(sub_html) = r.text().await {
+                    pages_scanned += 1;
+                    for item in crate::spider::extract_page_links(
+                        &final_url,
+                        &sub_html,
+                        req.ext_filter.as_deref(),
+                    ) {
+                        if seen.insert(item.url.clone()) {
+                            links.push(item);
+                            if links.len() >= 300 {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "ok": true, "links": links, "pages_scanned": pages_scanned })),
+    )
+}
+
+fn spawn_clipboard_watcher(state: UiState) {
+    tokio::spawn(async move {
+        let mut last_seq = crate::clipboard::sequence_number();
+        let mut last_url = String::new();
+        let mut tick = tokio::time::interval(std::time::Duration::from_millis(750));
+        loop {
+            tick.tick().await;
+            let enabled = state.cfg.read().await.clipboard_watch;
+            if !enabled {
+                last_seq = crate::clipboard::sequence_number();
+                continue;
+            }
+            let seq = crate::clipboard::sequence_number();
+            if seq == 0 || seq == last_seq {
+                continue;
+            }
+            last_seq = seq;
+            let Some(text) = crate::clipboard::read_text() else {
+                continue;
+            };
+            let Some(dl_url) = crate::clipboard::looks_like_download_url(&text) else {
+                continue;
+            };
+            if dl_url == last_url {
+                continue;
+            }
+            last_url = dl_url.clone();
+            let req = DirectFetchReq {
+                url: dl_url,
+                output_name: None,
+                concurrency: None,
+                auto_tune: Some(true),
+                mirrors: Vec::new(),
+                expected_sha256: None,
+                headers: None,
+                scheduled: Some(false),
+                confirm: Some(true),
+                speed_limit_mbps: None,
+                source: Some("clipboard".to_string()),
+            };
+            let _ = api_extension_add(State(state.clone()), Json(req)).await;
+        }
+    });
 }
 
 async fn api_job_priority(
@@ -3551,6 +3706,16 @@ async fn api_profiles(State(state): State<UiState>) -> Json<serde_json::Value> {
         "count": guard.hosts.len(),
         "profiles": entries,
     }))
+}
+
+async fn entry_name_log(state: &UiState, pid: &str) -> String {
+    state
+        .pending
+        .read()
+        .await
+        .get(pid)
+        .map(|p| p.file_name.clone())
+        .unwrap_or_else(|| "download".to_string())
 }
 
 async fn api_install_ffmpeg() -> impl IntoResponse {

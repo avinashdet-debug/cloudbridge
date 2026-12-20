@@ -134,9 +134,91 @@ pub fn extract_page_links(base_url: &str, html: &str, filter_ext: Option<&str>) 
     items
 }
 
+pub fn extract_same_origin_subpages(base_url: &str, html: &str, limit: usize) -> Vec<String> {
+    let Ok(base) = Url::parse(base_url) else {
+        return Vec::new();
+    };
+    let Some(base_host) = base.host_str().map(|s| s.to_ascii_lowercase()) else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::new();
+    seen.insert(base_url.split('#').next().unwrap_or(base_url).to_string());
+    let mut out = Vec::new();
+    for raw in extract_attr_values(html, "href") {
+        if raw.is_empty()
+            || raw.starts_with('#')
+            || raw.starts_with("javascript:")
+            || raw.starts_with("mailto:")
+            || raw.starts_with("data:")
+        {
+            continue;
+        }
+        let Ok(mut joined) = base.join(&raw) else {
+            continue;
+        };
+        if joined.scheme() != "http" && joined.scheme() != "https" {
+            continue;
+        }
+        if joined
+            .host_str()
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref()
+            != Some(base_host.as_str())
+        {
+            continue;
+        }
+        joined.set_fragment(None);
+        let url_str = joined.to_string();
+        let lower = url_str.to_ascii_lowercase();
+        if lower.contains("logout")
+            || lower.contains("signout")
+            || lower.contains("delete")
+            || lower.contains("login")
+            || lower.contains("?") && !lower.contains("page=") && !lower.contains("dir=")
+        {
+            continue;
+        }
+        let path = joined.path();
+        let last = path.rsplit('/').next().unwrap_or("");
+        let ext = last
+            .rsplit('.')
+            .next()
+            .filter(|_| last.contains('.'))
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let is_page = path.ends_with('/') || ext.is_empty() || matches!(ext.as_str(), "html" | "htm");
+        if !is_page {
+            continue;
+        }
+        if !seen.insert(url_str.clone()) {
+            continue;
+        }
+        out.push(url_str);
+        if out.len() >= limit {
+            break;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extracts_same_origin_subpages_safely() {
+        let html = r#"
+          <a href="/releases/v1/">v1</a>
+          <a href="docs/page2.html">p2</a>
+          <a href="https://evil.example.com/other/">off-origin</a>
+          <a href="/logout">logout</a>
+          <a href="/file.zip">zip</a>
+        "#;
+        let sub = extract_same_origin_subpages("https://example.com/releases/", html, 8);
+        assert_eq!(sub.len(), 2);
+        assert!(sub.contains(&"https://example.com/releases/v1/".to_string()));
+        assert!(sub.contains(&"https://example.com/releases/docs/page2.html".to_string()));
+    }
 
     #[test]
     fn extracts_relative_entities_filters_and_dedupes() {

@@ -211,7 +211,12 @@ async function init() {
     if (pr.ok) {
       const pd = await pr.json();
       if (pd.ok && pd.info) {
-        if (pd.info.hls || pd.info.dash) {
+        if (pd.info.torrent) {
+          document.getElementById("sizePill").textContent = "Magnet / Torrent";
+          const rp = document.getElementById("resumePill");
+          rp.textContent = "BitTorrent P2P";
+          rp.classList.add("ok");
+        } else if (pd.info.hls || pd.info.dash) {
           document.getElementById("sizePill").textContent = pd.info.dash ? "DASH Stream" : "HLS Stream";
           const rp = document.getElementById("resumePill");
           rp.textContent = "Resumable";

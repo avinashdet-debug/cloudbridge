@@ -13,12 +13,13 @@ const detectedCard = document.getElementById("detectedCard");
 const detectedList = document.getElementById("detectedList");
 
 chrome.storage.local.get(
-  { autoCapture: true, videoOverlay: true, excludedDomains: "", minSizeMb: 0 },
+  { autoCapture: true, videoOverlay: true, excludedDomains: "", minSizeMb: 0, lastCaptureError: "" },
   (data) => {
     captureToggle.checked = !!data.autoCapture;
     videoOverlayToggle.checked = data.videoOverlay !== false;
     excludedDomains.value = data.excludedDomains || "";
     minSizeMb.value = data.minSizeMb || 0;
+    if (data.lastCaptureError) msg.textContent = data.lastCaptureError;
   }
 );
 

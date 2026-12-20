@@ -31,6 +31,8 @@ pub struct AppConfig {
     #[serde(default = "default_true")]
     pub tail_hedging: bool,
     #[serde(default)]
+    pub clipboard_watch: bool,
+    #[serde(default)]
     pub auto_remux_mp4: bool,
     #[serde(default)]
     pub auto_scan_av: bool,
@@ -179,6 +181,7 @@ impl Default for AppConfig {
             auto_extract: false,
             auto_qos: false,
             tail_hedging: true,
+            clipboard_watch: false,
             auto_remux_mp4: false,
             auto_scan_av: false,
             av_scanner_path: String::new(),

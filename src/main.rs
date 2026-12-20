@@ -1,4 +1,5 @@
 mod cache;
+mod clipboard;
 mod cloud;
 mod config;
 mod dash;
@@ -137,6 +138,12 @@ enum Commands {
         port: u16,
         #[arg(long)]
         no_open: bool,
+    },
+    /// Forward a URL or magnet: link into CloudBridge's Download File Info dialog
+    Capture {
+        url: String,
+        #[arg(long, default_value_t = 8787)]
+        port: u16,
     },
 }
 
@@ -361,6 +368,45 @@ async fn main() -> Result<()> {
         }
         Commands::Ui { port, no_open } => {
             ui::serve_ui(cfg, cache, port, !no_open).await?;
+        }
+        Commands::Capture { url, port } => {
+            let trimmed = url.trim().to_string();
+            if trimmed.is_empty() {
+                anyhow::bail!("URL or magnet: link is required");
+            }
+            let client = build_http_client()?;
+            let endpoint = format!("http://127.0.0.1:{}/api/extension/add", port);
+            let payload = serde_json::json!({
+                "url": trimmed,
+                "confirm": true,
+                "auto_tune": true,
+                "concurrency": cfg.concurrency,
+                "source": "os",
+            });
+            let send_once = || async {
+                client
+                    .post(&endpoint)
+                    .json(&payload)
+                    .timeout(std::time::Duration::from_secs(5))
+                    .send()
+                    .await
+            };
+            if send_once().await.is_ok() {
+                return Ok(());
+            }
+            // Daemon not running yet — start it silently, wait for bind, then forward capture.
+            let cfg_bg = cfg.clone();
+            let cache_bg = cache.clone();
+            let srv = tokio::spawn(async move {
+                let _ = ui::serve_ui(cfg_bg, cache_bg, port, false).await;
+            });
+            for _ in 0..25 {
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                if send_once().await.is_ok() {
+                    break;
+                }
+            }
+            let _ = srv.await;
         }
     }
 

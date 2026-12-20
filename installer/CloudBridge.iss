@@ -1,5 +1,5 @@
 #define MyAppName "CloudBridge"
-#define MyAppVersion "0.8.0"
+#define MyAppVersion "0.9.0"
 #define MyAppPublisher "Avinash V"
 #define MyAppURL "https://github.com/avinashdet-debug/cloudbridge"
 #define MyAppExeName "cloudbridge.exe"
@@ -38,6 +38,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "autostart"; Description: "Start CloudBridge silently when Windows starts (recommended for browser capture)"; GroupDescription: "Startup:"
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional icons:"
+Name: "magnetproto"; Description: "Register CloudBridge as handler for magnet: links (optional)"; GroupDescription: "Protocol integration:"; Flags: unchecked
 
 [Files]
 Source: "..\target\release\cloudbridge.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -62,6 +63,9 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "wscript.exe"; Parameters: """{app
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "CloudBridge"; ValueData: "wscript.exe ""{app}\Start-CloudBridge-Background.vbs"""; Flags: uninsdeletevalue; Tasks: autostart
+Root: HKCU; Subkey: "Software\Classes\magnet"; ValueType: string; ValueName: ""; ValueData: "URL:Magnet Protocol"; Flags: uninsdeletekey; Tasks: magnetproto
+Root: HKCU; Subkey: "Software\Classes\magnet"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Flags: uninsdeletekey; Tasks: magnetproto
+Root: HKCU; Subkey: "Software\Classes\magnet\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" capture ""%1"""; Flags: uninsdeletekey; Tasks: magnetproto
 #if ChromeStoreExtId != ""
 Root: HKCU; Subkey: "Software\Google\Chrome\Extensions\{#ChromeStoreExtId}"; ValueType: string; ValueName: "update_url"; ValueData: "https://clients2.google.com/service/update2/crx"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\BraveSoftware\Brave-Browser\Extensions\{#ChromeStoreExtId}"; ValueType: string; ValueName: "update_url"; ValueData: "https://clients2.google.com/service/update2/crx"; Flags: uninsdeletekey
@@ -86,10 +90,46 @@ begin
   Result := '';
 end;
 
+procedure CloseAppHostWindows();
+var
+  ResultCode: Integer;
+begin
+  Exec('powershell.exe',
+    '-NoProfile -WindowStyle Hidden -Command "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match ''CloudBridge\\(app_window|confirm_window)'' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
 function InitializeUninstall(): Boolean;
 var
   ResultCode: Integer;
 begin
   Exec('taskkill.exe', '/F /IM cloudbridge.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  CloseAppHostWindows();
   Result := True;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  LocalData: String;
+  RoamingData: String;
+begin
+  if CurUninstallStep = usPostUninstall then
+  begin
+    LocalData := ExpandConstant('{localappdata}\CloudBridge');
+    RoamingData := ExpandConstant('{userappdata}\CloudBridge');
+    // Always remove temporary app/dialog browser caches.
+    DelTree(LocalData + '\app_window', True, True, True);
+    DelTree(LocalData + '\confirm_window', True, True, True);
+    // Offer optional full reset of settings & queue history (never deletes user downloads).
+    if not UninstallSilent() then
+    begin
+      if MsgBox('Also remove saved CloudBridge settings, queue history, and host speed profiles?' + #13#10 + #13#10 +
+                '(Your downloaded files in Downloads will NOT be deleted.)',
+                mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+      begin
+        DelTree(LocalData, True, True, True);
+        DelTree(RoamingData, True, True, True);
+      end;
+    end;
+  end;
 end;

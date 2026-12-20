@@ -72,9 +72,18 @@ chrome.runtime.onInstalled.addListener(() => {
   });
 });
 
+function isMagnetUrl(url) {
+  return Boolean(url) && String(url).trim().toLowerCase().startsWith("magnet:?");
+}
+
 function isCapturableUrl(url) {
   if (!url) return false;
-  return url.startsWith("http://") || url.startsWith("https://") || url.startsWith("ftp://");
+  return (
+    url.startsWith("http://") ||
+    url.startsWith("https://") ||
+    url.startsWith("ftp://") ||
+    isMagnetUrl(url)
+  );
 }
 
 function filenameFromPath(fullPath) {
@@ -85,6 +94,17 @@ function filenameFromPath(fullPath) {
 }
 
 function guessName(url) {
+  if (isMagnetUrl(url)) {
+    const m = /[?&]dn=([^&]+)/i.exec(String(url));
+    if (m && m[1]) {
+      try {
+        return decodeURIComponent(m[1].replace(/\+/g, " "));
+      } catch {
+        return m[1];
+      }
+    }
+    return "torrent-download";
+  }
   try {
     const u = new URL(url);
     const last = u.pathname.split("/").pop();
@@ -100,8 +120,13 @@ async function gatherSessionHeaders(url, refererHint) {
     referer: refererHint || null,
     cookie: null,
   };
+  if (isMagnetUrl(url)) return headers;
   try {
-    const cookies = await chrome.cookies.getAll({ url });
+    // Guard cookies lookup so a slow/blocked store never blows the fetch timeout.
+    const cookies = await Promise.race([
+      chrome.cookies.getAll({ url }),
+      new Promise((resolve) => setTimeout(() => resolve([]), 1500)),
+    ]);
     if (cookies && cookies.length) {
       headers.cookie = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
     }
@@ -131,10 +156,14 @@ function isRecentDuplicate(url) {
   return false;
 }
 
+function clearRecentDuplicate(url) {
+  recentCaptures.delete(normalizeUrlKey(url));
+}
+
 async function sendToCloudBridge(url, outputName, refererHint) {
   const headers = await gatherSessionHeaders(url, refererHint);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3000);
+  const timer = setTimeout(() => controller.abort(), 8000);
   try {
     const res = await fetch(`${API_BASE}/api/extension/add`, {
       method: "POST",
@@ -150,7 +179,11 @@ async function sendToCloudBridge(url, outputName, refererHint) {
         source: "chrome",
       }),
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) {
+      const txt = await res.text().catch(() => "");
+      throw new Error(`HTTP ${res.status}${txt ? `: ${txt.slice(0, 120)}` : ""}`);
+    }
+    chrome.storage.local.set({ lastCaptureError: "" }).catch(() => {});
     return await res.json();
   } finally {
     clearTimeout(timer);
@@ -259,6 +292,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     sendResponse({ item: best });
     return true;
   }
+  if (msg && msg.type === "SET_BYPASS") {
+    lastBypassUntil = Date.now() + 6000;
+    sendResponse({ ok: true });
+    return true;
+  }
   if (msg && msg.type === "SEND_URL") {
     if (isStreamUrl(msg.url) && isBlockedHost(msg.url)) {
       sendResponse({ ok: false, error: "Excluded domain" });
@@ -266,7 +304,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
     sendToCloudBridge(msg.url, msg.name || null, msg.referer || null)
       .then((res) => sendResponse({ ok: true, res }))
-      .catch((err) => sendResponse({ ok: false, error: err.message }));
+      .catch((err) => {
+        recordCaptureError(`Send failed: ${err?.message || err}`);
+        sendResponse({ ok: false, error: err.message });
+      });
     return true;
   }
 });
@@ -329,11 +370,29 @@ function isDomainExcluded(url, excludedRaw) {
   return domains.some((d) => host === d || host.endsWith("." + d));
 }
 
-// Intercept browser downloads automatically with session headers when enabled.
-// Pauses Chrome's transfer immediately so it doesn't race ahead while forwarding.
-chrome.downloads.onCreated.addListener((item) => {
+const handledDownloadIds = new Set();
+let lastBypassUntil = 0;
+
+function recordCaptureError(msg) {
+  console.warn("[CloudBridge]", msg);
+  chrome.storage.local.set({ lastCaptureError: String(msg || "") }).catch(() => {});
+}
+
+function tryInterceptDownload(item) {
+  if (!item || handledDownloadIds.has(item.id)) return;
+  if (item.state && item.state !== "in_progress") return;
+  if (Date.now() < lastBypassUntil) {
+    handledDownloadIds.add(item.id);
+    return;
+  }
   const url = item.finalUrl || item.url;
   if (!isCapturableUrl(url)) return;
+
+  handledDownloadIds.add(item.id);
+  if (handledDownloadIds.size > 200) {
+    const first = handledDownloadIds.values().next().value;
+    handledDownloadIds.delete(first);
+  }
 
   chrome.storage.local.get(
     { autoCapture: true, excludedDomains: "", minSizeMb: 0 },
@@ -380,16 +439,35 @@ chrome.downloads.onCreated.addListener((item) => {
             );
           }
         } else {
+          clearRecentDuplicate(url);
+          recordCaptureError((out && out.error) || "CloudBridge rejected capture");
           chrome.downloads.resume(item.id, () => {
             void chrome.runtime.lastError;
           });
         }
-      } catch {
-        // CloudBridge isn't running — resume browser download cleanly.
+      } catch (err) {
+        // Release dedup lock so a retry right after starting CloudBridge succeeds!
+        clearRecentDuplicate(url);
+        recordCaptureError(`Capture fallback to browser: ${err?.message || err}`);
         chrome.downloads.resume(item.id, () => {
           void chrome.runtime.lastError;
         });
       }
     }
   );
+}
+
+// Intercept browser downloads automatically with session headers when enabled.
+chrome.downloads.onCreated.addListener((item) => {
+  tryInterceptDownload(item);
+});
+
+// Catch downloads whose URL/finalUrl resolves slightly after onCreated (e.g. redirects).
+chrome.downloads.onChanged.addListener((delta) => {
+  if (!delta || handledDownloadIds.has(delta.id)) return;
+  if (!delta.url && !delta.finalUrl) return;
+  chrome.downloads.search({ id: delta.id }, (items) => {
+    void chrome.runtime.lastError;
+    if (items && items[0]) tryInterceptDownload(items[0]);
+  });
 });

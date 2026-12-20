@@ -725,9 +725,26 @@
           <button class="btn" type="button" onclick="scanSiteLinks()">Scan Page</button>
         </div>
       </div>
-      <div class="field">
-        <label for="spExt">Extension Filter (optional, e.g. zip, pdf, mp4, iso)</label>
-        <input id="spExt" placeholder="leave blank for all downloadable files" />
+      <div class="row2">
+        <div class="field">
+          <label for="spExt">Extension Filter (optional, e.g. zip, pdf, mp4, iso)</label>
+          <input id="spExt" placeholder="leave blank for all downloadable files" />
+        </div>
+        <div class="field">
+          <label for="spDepth">Crawl Depth</label>
+          <select id="spDepth">
+            <option value="1">1 — This page only</option>
+            <option value="2">2 — Same-origin subpages (max 8)</option>
+          </select>
+        </div>
+      </div>
+      <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">
+        <button class="btn btn-icon" type="button" onclick="setSpiderPreset('')">All</button>
+        <button class="btn btn-icon" type="button" onclick="setSpiderPreset('mp4,mkv,webm,mov,avi')">Videos</button>
+        <button class="btn btn-icon" type="button" onclick="setSpiderPreset('zip,rar,7z,tar,gz,xz')">Archives</button>
+        <button class="btn btn-icon" type="button" onclick="setSpiderPreset('iso,img,exe,msi')">ISOs &amp; Apps</button>
+        <button class="btn btn-icon" type="button" onclick="setSpiderPreset('pdf,epub,docx,xlsx')">Docs</button>
+        <span id="spMeta" style="font-size:11px;color:var(--dim);margin-left:auto;align-self:center"></span>
       </div>
       <div id="spResults" style="margin-top:10px;max-height:170px;overflow:auto;border:1px solid var(--border);border-radius:9px;padding:6px 8px;display:none"></div>
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:12px">
@@ -892,6 +909,7 @@
       <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="sAutoConc" checked /> Adaptive Auto-Concurrency</label>
       <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="sTailHedging" checked /> Speculative Tail Hedging</label>
       <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="sAutoQos" /> Latency-Aware Auto-QoS</label>
+      <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="sClipboardWatch" /> Clipboard URL Watcher</label>
       <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="sAutoResume" checked /> Auto-Resume on Wi-Fi Reconnect</label>
     </div>
     <hr style="border:0;border-top:1px solid var(--border);margin:14px 0" />
@@ -1536,6 +1554,7 @@ async function openSettingsModal() {
     document.getElementById('sAutoConc').checked = !!s.auto_concurrency;
     document.getElementById('sTailHedging').checked = s.tail_hedging !== false;
     document.getElementById('sAutoQos').checked = !!s.auto_qos;
+    document.getElementById('sClipboardWatch').checked = !!s.clipboard_watch;
     document.getElementById('sAutoResume').checked = !!s.auto_resume_online;
     document.getElementById('sSchedEn').checked = !!s.schedule_enabled;
     document.getElementById('sSchedStart').value = s.schedule_start || '01:00';
@@ -1566,6 +1585,7 @@ async function saveSettings() {
     auto_concurrency: document.getElementById('sAutoConc').checked,
     tail_hedging: document.getElementById('sTailHedging').checked,
     auto_qos: document.getElementById('sAutoQos').checked,
+    clipboard_watch: document.getElementById('sClipboardWatch').checked,
     auto_resume_online: document.getElementById('sAutoResume').checked,
     schedule_enabled: document.getElementById('sSchedEn').checked,
     schedule_start: document.getElementById('sSchedStart').value || '01:00',
@@ -1703,21 +1723,28 @@ async function checkForUpdates() {
     toast('Update check failed — check internet');
   }
 }
+function setSpiderPreset(ext) {
+  document.getElementById('spExt').value = ext;
+}
 async function scanSiteLinks() {
   const url = document.getElementById('spUrl').value.trim();
   const ext_filter = document.getElementById('spExt').value.trim() || null;
+  const crawl_depth = parseInt(document.getElementById('spDepth')?.value || '1', 10);
   if (!url) return toast('Enter a webpage URL first');
   const box = document.getElementById('spResults');
+  const meta = document.getElementById('spMeta');
   box.style.display = 'block';
-  box.textContent = 'Scanning page for downloadable files…';
+  box.textContent = crawl_depth === 2 ? 'Crawling page & same-origin subpages…' : 'Scanning page for downloadable files…';
+  if (meta) meta.textContent = '';
   try {
     const r = await fetch('/api/grab-page', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url, ext_filter })
+      body: JSON.stringify({ url, ext_filter, crawl_depth })
     });
     const d = await r.json();
     if (!d.ok) { box.innerHTML = `<span style="color:var(--rose)">${esc(d.error || 'Scan failed')}</span>`; return; }
     state.spiderLinks = d.links || [];
+    if (meta) meta.textContent = `${state.spiderLinks.length} file(s) · ${d.pages_scanned || 1} page(s)`;
     if (!state.spiderLinks.length) { box.textContent = 'No matching downloadable links found.'; return; }
     document.getElementById('spCheckAll').checked = true;
     box.innerHTML = state.spiderLinks.map((l, i) => `

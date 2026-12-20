@@ -27,6 +27,7 @@
   if (isBlockedPage()) return;
 
   let enabled = true;
+  let autoCapture = true;
   let dismissedForPage = false;
   let currentVideo = null;
   let hideTimer = null;
@@ -53,15 +54,21 @@
 
   refreshBestHls();
 
-  chrome.storage?.local?.get({ videoOverlay: true }, (data) => {
+  chrome.storage?.local?.get({ videoOverlay: true, autoCapture: true }, (data) => {
     enabled = data.videoOverlay !== false;
+    autoCapture = data.autoCapture !== false;
     if (!enabled) hideOverlay();
   });
 
   chrome.storage?.onChanged?.addListener((changes, area) => {
-    if (area === "local" && changes.videoOverlay) {
-      enabled = changes.videoOverlay.newValue !== false;
-      if (!enabled) hideOverlay();
+    if (area === "local") {
+      if (changes.videoOverlay) {
+        enabled = changes.videoOverlay.newValue !== false;
+        if (!enabled) hideOverlay();
+      }
+      if (changes.autoCapture) {
+        autoCapture = changes.autoCapture.newValue !== false;
+      }
     }
   });
 
@@ -335,5 +342,74 @@
       }
     },
     { passive: true }
+  );
+
+  function guessMagnetName(uri) {
+    const m = /[?&]dn=([^&]+)/i.exec(String(uri || ""));
+    if (m && m[1]) {
+      try {
+        return decodeURIComponent(m[1].replace(/\+/g, " "));
+      } catch {
+        return m[1];
+      }
+    }
+    return "torrent-download";
+  }
+
+  // Hold-key overrides + magnet: link capture (Chrome never fires downloads.onCreated for protocol links).
+  // - Hold Alt + click: bypass CloudBridge for that single click (uses browser downloader).
+  // - Hold Shift + click on a file/stream link: force CloudBridge capture even below minSizeMb.
+  document.addEventListener(
+    "click",
+    (e) => {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey) return;
+      const anchor = e.target && e.target.closest ? e.target.closest("a[href]") : null;
+      if (!anchor) return;
+      const rawHref = (anchor.getAttribute("href") || "").trim();
+      if (!rawHref) return;
+
+      if (e.altKey) {
+        try {
+          chrome.runtime.sendMessage({ type: "SET_BYPASS" }, () => void chrome.runtime.lastError);
+        } catch {}
+        return;
+      }
+
+      if (rawHref.toLowerCase().startsWith("magnet:?")) {
+        if (!autoCapture) return;
+        e.preventDefault();
+        e.stopPropagation();
+        try {
+          chrome.runtime.sendMessage(
+            { type: "SEND_URL", url: rawHref, name: guessMagnetName(rawHref), referer: location.href },
+            (resp) => {
+              if (chrome.runtime.lastError || !resp || !resp.ok) {
+                console.warn("[CloudBridge] magnet capture failed:", chrome.runtime.lastError?.message || resp?.error);
+              }
+            }
+          );
+        } catch {}
+        return;
+      }
+
+      if (e.shiftKey) {
+        let abs = "";
+        try {
+          abs = new URL(rawHref, location.href).href;
+        } catch {
+          return;
+        }
+        if (!abs.startsWith("http://") && !abs.startsWith("https://") && !abs.startsWith("ftp://")) return;
+        e.preventDefault();
+        e.stopPropagation();
+        try {
+          chrome.runtime.sendMessage(
+            { type: "SEND_URL", url: abs, name: guessFileName(abs), referer: location.href },
+            () => void chrome.runtime.lastError
+          );
+        } catch {}
+      }
+    },
+    true
   );
 })();

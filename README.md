@@ -5,12 +5,12 @@
 **High-speed, open-source Windows download manager written in Rust.**  
 Multi-segment acceleration · Adaptive auto-tuning · Browser extensions · LAN/USB offline transfer · Free cloud worker integration
 
-[![Release](https://img.shields.io/github/v/release/avinashdet-debug/cloudbridge?style=flat-square&color=38bdf8)](https://github.com/avinashdet-debug/cloudbridge/releases)
+[![Release](https://img.shields.io/github/v/release/avinashdet-debug/cloudbridge?include_prereleases&style=flat-square&color=38bdf8)](https://github.com/avinashdet-debug/cloudbridge/releases)
 [![Build](https://img.shields.io/github/actions/workflow/status/avinashdet-debug/cloudbridge/release.yml?branch=main&style=flat-square&label=Windows%20CI)](https://github.com/avinashdet-debug/cloudbridge/actions)
 [![License: MIT](https://img.shields.io/badge/License-MIT-34d399?style=flat-square)](LICENSE)
 [![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-f97316?style=flat-square)](https://www.rust-lang.org/)
 
-### [⬇ Direct Download — CloudBridge Setup v0.9.1 (.exe)](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.9.1/CloudBridge-Setup-v0.9.1.exe)
+### [CloudBridge v0.9.2 · Windows installer (unsigned pre-release)](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.9.2/CloudBridge-Setup-v0.9.2.exe)
 
 </div>
 
@@ -89,19 +89,19 @@ Multi-segment acceleration · Adaptive auto-tuning · Browser extensions · LAN/
 
 ## Installation (Windows)
 
-### Option 1 — Windows Installer (Recommended)
+### Option 1 — Windows installer (unsigned pre-release)
 
 | Package | Direct Download | Notes |
 | --- | --- | --- |
-| **Windows Installer (`.exe`)** | **[CloudBridge-Setup-v0.9.1.exe](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.9.1/CloudBridge-Setup-v0.9.1.exe)** | Recommended · Includes BitTorrent/`magnet:`, auto-startup, shortcuts & bundled extensions (7.13 MB) |
-| **Portable Build (`.zip`)** | [cloudbridge-v0.9.1-windows-x64.zip](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.9.1/cloudbridge-v0.9.1-windows-x64.zip) | Compact standard portable build (no installer) |
-| **Portable + BitTorrent (`.zip`)** | [cloudbridge-v0.9.1-windows-x64-full-torrent.zip](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.9.1/cloudbridge-v0.9.1-windows-x64-full-torrent.zip) | Built with `--features torrent` (CI release matrix) |
-| **Chromium Extension (`.zip`)** | [cloudbridge-chromium-v0.9.1.zip](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.9.1/cloudbridge-chromium-v0.9.1.zip) | Chrome, Edge, Brave, Opera, Vivaldi, Arc |
-| **Firefox Extension (`.xpi`)** | [cloudbridge-firefox-v0.9.1.xpi](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.9.1/cloudbridge-firefox-v0.9.1.xpi) | Firefox, Zen, LibreWolf, Floorp |
+| **Windows Installer (`.exe`)** | **[CloudBridge-Setup-v0.9.2.exe](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.9.2/CloudBridge-Setup-v0.9.2.exe)** | Includes BitTorrent/`magnet:`, optional startup, shortcuts and bundled extensions |
+| **Portable Build (`.zip`)** | [cloudbridge-v0.9.2-windows-x64.zip](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.9.2/cloudbridge-v0.9.2-windows-x64.zip) | Compact standard portable build (no installer) |
+| **Portable + BitTorrent (`.zip`)** | [cloudbridge-v0.9.2-windows-x64-full-torrent.zip](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.9.2/cloudbridge-v0.9.2-windows-x64-full-torrent.zip) | Built with `--features torrent` (CI release matrix) |
+| **Chromium Extension (`.zip`)** | [cloudbridge-chromium-v0.9.2.zip](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.9.2/cloudbridge-chromium-v0.9.2.zip) | Chrome, Edge, Brave, Opera, Vivaldi, Arc |
+| **Firefox Extension (`.zip`)** | [cloudbridge-firefox-v0.9.2.zip](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.9.2/cloudbridge-firefox-v0.9.2.zip) | Firefox 142+ · unpack for temporary installation |
 
-`CloudBridge-Setup-v0.9.1.exe` SHA-256: `292812fa95bdf58b76a5fad51cf92564d0f5a12125ccebc30fc2ec460abad894`
+Windows may show an unknown publisher warning. Check the file against [SHA256SUMS.txt](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.9.2/SHA256SUMS.txt). The [stable release](https://github.com/avinashdet-debug/cloudbridge/releases/latest) remains available separately.
 
-1. Download and run **[CloudBridge-Setup-v0.9.1.exe](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.9.1/CloudBridge-Setup-v0.9.1.exe)** from **[GitHub Releases](https://github.com/avinashdet-debug/cloudbridge/releases/tag/v0.9.1)**.
+1. Download and run **[CloudBridge-Setup-v0.9.2.exe](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.9.2/CloudBridge-Setup-v0.9.2.exe)** from **[GitHub Releases](https://github.com/avinashdet-debug/cloudbridge/releases/tag/v0.9.2)**.
 2. Setup installs to `%LOCALAPPDATA%\Programs\CloudBridge` (no admin required), creates Desktop & Start Menu shortcuts, and enables silent Windows auto-startup.
 3. Uninstalling from Windows **Installed apps** cleanly stops the background engine and removes startup entries.
 

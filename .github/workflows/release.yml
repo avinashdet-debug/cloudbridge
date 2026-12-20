@@ -109,6 +109,22 @@ jobs:
       - name: Build Windows BitTorrent-enabled release binary
         run: cargo build --release --locked --features torrent
 
+      - name: Test and package the full Windows installer for the v0.9.2 preview
+        if: github.ref == 'refs/tags/v0.9.2'
+        shell: pwsh
+        run: |
+          if ((& ./target/release/cloudbridge.exe --version) -ne 'cloudbridge 0.9.2') {
+            throw 'Unexpected application version'
+          }
+          python tests/download_smoke.py
+          if ($LASTEXITCODE) { throw 'Download tests failed' }
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { choco install innosetup --yes --no-progress }
+          ./tests/installer.ps1 -Compiler $iscc
+          New-Item -ItemType Directory -Force release_out | Out-Null
+          & $iscc /Q "/O$PWD\release_out" installer\CloudBridge.iss
+          if ($LASTEXITCODE) { throw 'Full setup build failed' }
+
       - name: Package Windows full-torrent zip & SHA-256 checksum
         shell: pwsh
         run: |
@@ -146,6 +162,7 @@ jobs:
           path: release_out/*
 
   sign-windows:
+    if: github.ref != 'refs/tags/v0.9.2'
     needs: [build-windows, build-windows-torrent]
     uses: ./.github/workflows/signpath-release.yml
     permissions:
@@ -155,8 +172,60 @@ jobs:
       SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
       SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
 
+  # This one preview is never eligible for the signed, stable release channel.
+  publish-preview:
+    if: github.ref == 'refs/tags/v0.9.2'
+    needs: [build-windows, build-windows-torrent, build-linux, build-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+      - name: Verify the preview assets and publish checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir preview
+          cp packages/cloudbridge-windows-x64/cloudbridge-v0.9.2-windows-x64.zip preview/
+          cp packages/cloudbridge-windows-x64-full-torrent/{cloudbridge-v0.9.2-windows-x64-full-torrent.zip,CloudBridge-Setup-v0.9.2.exe} preview/
+          cp packages/browser-store-submissions/cloudbridge-{chromium,firefox}-v0.9.2.zip preview/
+          cp packages/cloudbridge-linux-x64/cloudbridge-v0.9.2-linux-x64.tar.gz preview/
+          cp packages/cloudbridge-macos-arm64/cloudbridge-v0.9.2-macos-arm64.tar.gz preview/
+          cd preview
+          python3 - <<'PY'
+          import pathlib, zipfile
+          for file in pathlib.Path(".").glob("*.zip"):
+              with zipfile.ZipFile(file) as z:
+                  assert z.testzip() is None, file
+                  expected = "cloudbridge.exe" if "windows-x64" in file.name else "manifest.json"
+                  assert expected in z.namelist(), file
+          PY
+          for file in *.tar.gz; do tar -tzf "$file" > /dev/null; done
+          test -s CloudBridge-Setup-v0.9.2.exe
+          sha256sum *.exe *.zip *.tar.gz > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          cat > ../notes.md <<'NOTES'
+          **Unsigned pre-release.** Windows may display an unknown publisher warning. Check your download against `SHA256SUMS.txt`.
+
+          For Windows x64, choose **CloudBridge-Setup-v0.9.2.exe** for BitTorrent support and bundled browser extensions. The two portable ZIPs offer a choice of standard or BitTorrent-enabled builds.
+
+          - Pause and cancel stalled HTTP transfers without waiting for a network timeout.
+          - Resume from saved ranges and detect changed source files using server validators.
+          - Verify downloads with `cloudbridge fetch <url> --sha256 <digest>` before replacing existing files.
+          - Keep distinct browser downloads separate and return failed captures to the browser.
+
+          Browser extension ZIPs are unpacked builds for testing. Firefox requires version 142 or later. Linux x64 and macOS arm64 archives are also included.
+          NOTES
+          gh release create "$GITHUB_REF_NAME" ./* --verify-tag --prerelease --latest=false \
+            --title "CloudBridge $GITHUB_REF_NAME" --notes-file ../notes.md
+
   publish-release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v0.9.2'
     needs: [sign-windows, build-linux, build-macos]
     runs-on: windows-latest
     steps:

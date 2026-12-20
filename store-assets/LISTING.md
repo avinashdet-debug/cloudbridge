@@ -7,8 +7,8 @@ Build both store packages with:
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File installer\Build-Extension-Packages.ps1
 ```
-- **Chrome Web Store** (one-time $5 developer fee) & **Microsoft Edge Add-ons** (free): `dist\cloudbridge-chromium-v0.9.0.zip`
-- **Firefox Add-ons / AMO** (free): `dist\cloudbridge-firefox-v0.9.0.xpi`
+- **Chrome Web Store** (one-time $5 developer fee) & **Microsoft Edge Add-ons** (free): `dist\cloudbridge-chromium-v0.9.1.zip`
+- **Firefox Add-ons / AMO** (free): `dist\cloudbridge-firefox-v0.9.1.xpi`
 
 ## Copy-Paste Listing Metadata
 - **Name:** `CloudBridge Downloader`

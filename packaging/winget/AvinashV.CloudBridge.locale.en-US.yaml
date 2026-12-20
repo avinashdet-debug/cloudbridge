@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
 
 PackageIdentifier: AvinashV.CloudBridge
-PackageVersion: 0.9.0
+PackageVersion: 0.9.1
 PackageLocale: en-US
 Publisher: Avinash V
 PublisherUrl: https://github.com/avinashdet-debug/cloudbridge
@@ -24,6 +24,6 @@ Tags:
   - open-source
   - hls
   - metalink
-ReleaseNotesUrl: https://github.com/avinashdet-debug/cloudbridge/releases/tag/v0.9.0
+ReleaseNotesUrl: https://github.com/avinashdet-debug/cloudbridge/releases/tag/v0.9.1
 ManifestType: defaultLocale
 ManifestVersion: 1.9.0

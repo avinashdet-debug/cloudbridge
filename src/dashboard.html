@@ -393,6 +393,20 @@
     font-size: 12.5px; display: none;
   }
   .toast.show { display: block; }
+  .dialog-bg { z-index: 95; }
+  .dialog-modal { width: min(440px, 100%); padding: 18px 20px; }
+  .dialog-brand { display: flex; align-items: center; gap: 9px; margin-bottom: 10px; }
+  .dialog-icon {
+    width: 28px; height: 28px; border-radius: 8px;
+    background: linear-gradient(135deg, #38bdf8, #6366f1);
+    display: grid; place-items: center; flex-shrink: 0;
+  }
+  .dialog-msg { color: var(--muted); font-size: 13px; line-height: 1.5; white-space: pre-line; margin: 4px 0 12px; }
+  .btn-danger-solid {
+    background: linear-gradient(135deg, #f43f5e, #e11d48);
+    border-color: transparent; color: #fff;
+  }
+  .btn-danger-solid:hover { filter: brightness(1.08); }
 
   @media (max-width: 960px) {
     .kpi-row { grid-template-columns: 1fr 1fr; }
@@ -942,6 +956,31 @@
   </div>
 </div>
 
+<div class="modal-bg dialog-bg" id="appDialogModal">
+  <div class="modal dialog-modal" role="dialog" aria-modal="true" aria-labelledby="dlgTitle">
+    <div class="dialog-brand">
+      <div class="dialog-icon">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#04121f" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 19h14"/>
+        </svg>
+      </div>
+      <div style="flex:1">
+        <div id="dlgTitle" style="font-weight:700;font-size:14.5px;color:var(--text)">CloudBridge</div>
+        <div style="font-size:11px;color:var(--dim)">Confirm action</div>
+      </div>
+      <button class="btn btn-icon" type="button" onclick="resolveAppDialog(null)" aria-label="Close">✕</button>
+    </div>
+    <div class="dialog-msg" id="dlgMsg"></div>
+    <div id="dlgInputWrap" style="display:none;margin-bottom:14px">
+      <input id="dlgInput" type="text" style="width:100%;padding:9px 11px;border-radius:9px;border:1px solid var(--border-strong);background:#080d18;color:var(--text);font:inherit;outline:none" />
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px">
+      <button class="btn" id="dlgCancelBtn" type="button" onclick="resolveAppDialog(null)">Cancel</button>
+      <button class="btn btn-primary" id="dlgOkBtn" type="button" onclick="submitAppDialog()">OK</button>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>
@@ -1002,6 +1041,77 @@ const toast = (msg) => {
   clearTimeout(window.__tTimer);
   window.__tTimer = setTimeout(() => el.classList.remove('show'), 2800);
 };
+
+let __dlgResolver = null;
+let __dlgMode = 'confirm';
+
+function resolveAppDialog(val) {
+  const modal = document.getElementById('appDialogModal');
+  modal.classList.remove('open');
+  const fn = __dlgResolver;
+  __dlgResolver = null;
+  if (fn) fn(val);
+}
+
+function submitAppDialog() {
+  if (__dlgMode === 'prompt') {
+    resolveAppDialog(document.getElementById('dlgInput').value);
+  } else {
+    resolveAppDialog(true);
+  }
+}
+
+function cbConfirm(message, opts = {}) {
+  return new Promise((resolve) => {
+    if (__dlgResolver) resolveAppDialog(null);
+    __dlgMode = 'confirm';
+    __dlgResolver = (v) => resolve(v === true);
+    document.getElementById('dlgTitle').textContent = opts.title || 'CloudBridge';
+    document.getElementById('dlgMsg').textContent = message;
+    document.getElementById('dlgInputWrap').style.display = 'none';
+    const cancelBtn = document.getElementById('dlgCancelBtn');
+    const okBtn = document.getElementById('dlgOkBtn');
+    cancelBtn.textContent = opts.cancelText || 'Cancel';
+    okBtn.textContent = opts.okText || 'OK';
+    okBtn.className = opts.danger ? 'btn btn-danger-solid' : 'btn btn-primary';
+    document.getElementById('appDialogModal').classList.add('open');
+    okBtn.focus();
+  });
+}
+
+function cbPrompt(message, defaultValue = '', opts = {}) {
+  return new Promise((resolve) => {
+    if (__dlgResolver) resolveAppDialog(null);
+    __dlgMode = 'prompt';
+    __dlgResolver = (v) => resolve(v === null ? null : String(v));
+    document.getElementById('dlgTitle').textContent = opts.title || 'CloudBridge';
+    document.getElementById('dlgMsg').textContent = message;
+    const wrap = document.getElementById('dlgInputWrap');
+    const inp = document.getElementById('dlgInput');
+    wrap.style.display = 'block';
+    inp.type = opts.inputType || 'text';
+    inp.placeholder = opts.placeholder || '';
+    inp.value = defaultValue == null ? '' : String(defaultValue);
+    const cancelBtn = document.getElementById('dlgCancelBtn');
+    const okBtn = document.getElementById('dlgOkBtn');
+    cancelBtn.textContent = opts.cancelText || 'Cancel';
+    okBtn.textContent = opts.okText || 'Save';
+    okBtn.className = 'btn btn-primary';
+    document.getElementById('appDialogModal').classList.add('open');
+    setTimeout(() => { inp.focus(); inp.select(); }, 20);
+  });
+}
+
+document.addEventListener('click', (e) => {
+  if (e.target && e.target.id === 'appDialogModal') resolveAppDialog(null);
+});
+document.addEventListener('keydown', (e) => {
+  if (!__dlgResolver) return;
+  if (e.key === 'Escape') { e.preventDefault(); resolveAppDialog(null); }
+  else if (e.key === 'Enter' && document.activeElement?.id !== 'dlgCancelBtn') {
+    e.preventDefault(); submitAppDialog();
+  }
+});
 
 const openModal = (id) => document.getElementById(id).classList.add('open');
 const closeModal = (id) => document.getElementById(id).classList.remove('open');
@@ -1701,7 +1811,11 @@ async function checkForUpdates() {
     const d = await r.json();
     if (!d.ok) return toast(d.error || 'Could not check updates');
     if (d.update_available) {
-      if (confirm(`CloudBridge v${d.latest} is available (you have v${d.current}).\n\nDownload, verify SHA-256, and install automatically? (Cancel opens release page option.)`)) {
+      const autoInstall = await cbConfirm(
+        `CloudBridge v${d.latest} is available (you have v${d.current}).\n\nDownload, verify SHA-256, and install automatically?`,
+        { title: 'Update Available', okText: 'Install Update', cancelText: 'Not Now' }
+      );
+      if (autoInstall) {
         toast(`Downloading & verifying CloudBridge v${d.latest}…`);
         const ar = await fetch('/api/apply-update', { method: 'POST' });
         const ad = await ar.json();
@@ -1709,11 +1823,11 @@ async function checkForUpdates() {
           toast(ad.message || 'Verified & launched installer!');
         } else {
           toast(ad.error || ad.message || 'Update could not be applied');
-          if (ad.error && confirm(`${ad.error}\n\nOpen GitHub release page instead?`)) {
+          if (ad.error && await cbConfirm(`${ad.error}\n\nOpen GitHub release page instead?`, { title: 'Update Failed', okText: 'Open Releases' })) {
             window.open(d.url, '_blank');
           }
         }
-      } else if (confirm('Open GitHub release page in browser instead?')) {
+      } else if (await cbConfirm('Open GitHub release page in your browser instead?', { title: 'CloudBridge Updates', okText: 'Open Releases' })) {
         window.open(d.url, '_blank');
       }
     } else {
@@ -1815,7 +1929,11 @@ async function convertSelectedJob(format) {
 async function setSelectedLimit() {
   const job = state.jobs.find(j => j.id === state.selectedId);
   if (!job) return;
-  const raw = prompt(`Per-file speed limit in Mbps for "${job.file_name}" (0 = unlimited):`, String(job.speed_limit_mbps || 0));
+  const raw = await cbPrompt(
+    `Per-file speed limit in Mbps for "${job.file_name}" (0 = unlimited):`,
+    String(job.speed_limit_mbps || 0),
+    { title: 'Speed Limit', inputType: 'number', placeholder: '0 = unlimited', okText: 'Apply' }
+  );
   if (raw == null) return;
   const val = Math.max(0, parseFloat(raw) || 0);
   const r = await fetch(`/api/jobs/${job.id}/limit`, {
@@ -1831,7 +1949,11 @@ async function setSelectedLimit() {
 async function refreshSelectedUrl() {
   const job = state.jobs.find(j => j.id === state.selectedId);
   if (!job) return;
-  const fresh = prompt(`Paste fresh download URL for "${job.file_name}" (keeps your existing progress):`, job.target);
+  const fresh = await cbPrompt(
+    `Paste a fresh download URL for "${job.file_name}" (keeps your existing progress):`,
+    job.target,
+    { title: 'Refresh Download URL', placeholder: 'https://...', okText: 'Resume' }
+  );
   if (!fresh || !fresh.trim()) return;
   const r = await fetch(`/api/jobs/${job.id}/update-url`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1901,7 +2023,13 @@ async function bulkAction(action) {
   const ids = Array.from(state.selectedIds);
   if (!ids.length) return;
   const deleteFiles = !!document.getElementById('deleteFilesChk')?.checked;
-  if (action === 'delete' && deleteFiles && !confirm(`Permanently delete ${ids.length} selected file(s) from disk?`)) return;
+  if (action === 'delete' && deleteFiles) {
+    const ok = await cbConfirm(
+      `Permanently delete ${ids.length} selected file(s) from disk?`,
+      { title: 'Delete Files', okText: 'Delete Files', danger: true }
+    );
+    if (!ok) return;
+  }
   const r = await fetch('/api/jobs/bulk', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action, ids, delete_files: deleteFiles })
@@ -1924,8 +2052,13 @@ async function clearAllJobs() {
   const deleteFiles = !!document.getElementById('deleteFilesChk')?.checked;
   const msg = deleteFiles
     ? 'Cancel & clear ALL downloads AND permanently delete their files from disk?'
-    : 'Cancel & clear ALL items from the list? (Files stay safe on disk)';
-  if (!confirm(msg)) return;
+    : 'Cancel & clear ALL items from the list? (Files stay safe on disk.)';
+  const ok = await cbConfirm(msg, {
+    title: deleteFiles ? 'Clear & Delete Files' : 'Clear All Downloads',
+    okText: deleteFiles ? 'Clear & Delete' : 'Clear All',
+    danger: deleteFiles,
+  });
+  if (!ok) return;
   const r = await fetch('/api/jobs/clear-all', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ delete_files: deleteFiles })
@@ -1953,7 +2086,11 @@ async function deleteJob(id) {
 async function deleteSelectedFromDisk() {
   const job = state.jobs.find(j => j.id === state.selectedId);
   if (!job) return;
-  if (!confirm(`Permanently delete "${job.file_name}" from disk and remove from list?`)) return;
+  const ok = await cbConfirm(
+    `Permanently delete "${job.file_name}" from disk and remove from list?`,
+    { title: 'Delete File', okText: 'Delete File', danger: true }
+  );
+  if (!ok) return;
   const r = await fetch(`/api/jobs/${job.id}?delete_file=true`, { method: 'DELETE' });
   const d = await r.json();
   closeInspector();
@@ -1962,7 +2099,13 @@ async function deleteSelectedFromDisk() {
 }
 async function clearCompleted() {
   const deleteFiles = !!document.getElementById('deleteFilesChk')?.checked;
-  if (deleteFiles && !confirm('Clear completed items AND permanently delete their files from disk?')) return;
+  if (deleteFiles) {
+    const ok = await cbConfirm(
+      'Clear completed items AND permanently delete their files from disk?',
+      { title: 'Clear & Delete Files', okText: 'Clear & Delete', danger: true }
+    );
+    if (!ok) return;
+  }
   const r = await fetch('/api/jobs/clear-completed', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ delete_files: deleteFiles })

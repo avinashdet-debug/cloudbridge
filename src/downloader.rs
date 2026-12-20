@@ -236,9 +236,28 @@ struct PersistedSlice {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct RangeState {
+    #[serde(default)]
+    etag: Option<String>,
     url: String,
     total_size: u64,
     slices: Vec<PersistedSlice>,
+}
+
+impl RangeState {
+    fn covers_file(&self, size: u64) -> bool {
+        let mut ordered: Vec<_> = self.slices.iter().collect();
+        ordered.sort_unstable_by_key(|slice| slice.start);
+        let mut next = 0;
+        for slice in ordered {
+            if slice.start != next || slice.end < next || slice.end >= size
+                || !(next..=slice.end + 1).contains(&slice.cursor)
+            {
+                return false;
+            }
+            next = slice.end + 1;
+        }
+        size > 0 && next == size
+    }
 }
 
 struct ActiveSlice {
@@ -459,6 +478,7 @@ pub fn build_http_client_with_proxy(proxy_url: Option<&str>) -> Result<Client> {
             " (+https://github.com/avinashdet-debug/cloudbridge)"
         ))
         .connect_timeout(Duration::from_secs(12))
+        .read_timeout(Duration::from_secs(60))
         .tcp_nodelay(true)
         .tcp_keepalive(Duration::from_secs(20))
         .pool_max_idle_per_host(64);
@@ -678,8 +698,9 @@ fn write_all_at(file: &File, mut buf: &[u8], mut offset: u64) -> std::io::Result
     Ok(())
 }
 
-fn save_range_state(state_path: &Path, url: &str, total_size: u64, slices: &[Arc<ActiveSlice>]) {
+fn save_range_state(state_path: &Path, url: &str, etag: &Option<String>, total_size: u64, slices: &[Arc<ActiveSlice>]) {
     let persisted = RangeState {
+        etag: etag.clone(),
         url: url.to_string(),
         total_size,
         slices: slices
@@ -722,33 +743,42 @@ fn sync_progress_slices(progress: &ProgressHandle, slices: &[Arc<ActiveSlice>]) 
     exact_bytes
 }
 
-fn verify_or_compute_hash(
-    path: &Path,
-    file_size: u64,
-    expected_sha256: Option<&str>,
-) -> (Option<String>, String) {
-    let expected = expected_sha256
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()));
-
-    if expected.is_none() && file_size > AUTO_HASH_MAX_BYTES {
-        return (None, "skipped".to_string());
+fn parse_byte_range(value: &str) -> Option<(u64, u64, u64)> {
+    let (unit, range) = value.trim().split_once(' ')?;
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return None;
     }
+    let (bounds, size) = range.split_once('/')?;
+    let (first, last) = bounds.split_once('-')?;
+    let (first, last, size) = (first.parse().ok()?, last.parse().ok()?, size.parse().ok()?);
+    (first <= last && last < size).then_some((first, last, size))
+}
 
-    match sha256_file(path) {
-        Ok((actual, _)) => {
-            if let Some(exp) = expected {
-                if actual.eq_ignore_ascii_case(&exp) {
-                    (Some(actual), "verified".to_string())
-                } else {
-                    (Some(actual), "mismatch".to_string())
-                }
-            } else {
-                (Some(actual), "computed".to_string())
-            }
-        }
-        Err(_) => (None, "skipped".to_string()),
-    }
+fn response_range(resp: &reqwest::Response) -> Option<(u64, u64, u64)> {
+    parse_byte_range(resp.headers().get("content-range")?.to_str().ok()?)
+}
+
+fn finish_download(
+    part: &Path,
+    destination: &Path,
+    size: u64,
+    expected: Option<&str>,
+) -> Result<(Option<String>, String)> {
+    anyhow::ensure!(part.metadata()?.len() == size, "Incomplete download");
+    let result = if expected.is_some() || size <= AUTO_HASH_MAX_BYTES {
+        let (actual, _) = sha256_file(part)?;
+        let status = if let Some(hash) = expected {
+            anyhow::ensure!(actual.eq_ignore_ascii_case(hash.trim()), "SHA-256 mismatch. Original destination preserved.");
+            "verified"
+        } else {
+            "computed"
+        };
+        (Some(actual), status.to_string())
+    } else {
+        (None, "skipped".to_string())
+    };
+    std::fs::rename(part, destination).context("Could not move completed download into place")?;
+    Ok(result)
 }
 
 /// Turbo multi-segment download engine with:
@@ -767,6 +797,11 @@ pub async fn download_direct(
 ) -> Result<DownloadReport> {
     std::fs::create_dir_all(out_dir)?;
     let started = Instant::now();
+    if let Some(hash) = opts.expected_sha256.as_deref() {
+        let hash = hash.trim();
+        anyhow::ensure!(is_valid_sha256(hash),
+            "Expected SHA-256 must contain 64 hexadecimal digits");
+    }
     let probe = probe_url(client, url, &opts.headers).await?;
 
     let mut sources = vec![url.to_string()];
@@ -790,12 +825,17 @@ pub async fn download_direct(
         .or(probe.suggested_name)
         .unwrap_or_else(|| "download.bin".to_string());
 
-    // Auto-rename only when a completed file already exists and we are NOT resuming its .part file.
-    let resuming_same = out_dir.join(format!("{}.part", raw_file_name)).exists();
-    let file_name = if opts.auto_rename_on_conflict && !resuming_same {
+    let previous = std::fs::read(out_dir.join(format!("{raw_file_name}.cbstate.json")))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<RangeState>(&bytes).ok());
+    let resuming_same = out_dir.join(format!("{raw_file_name}.part")).is_file()
+        && previous.as_ref().is_some_and(|st| {
+            st.url == url && st.etag == probe.etag && st.total_size == probe.total_size.unwrap_or(0)
+        });
+    let file_name = if opts.auto_rename_on_conflict && (!resuming_same || out_dir.join(&raw_file_name).exists()) {
         crate::sysinfo::resolve_unique_filename(out_dir, &raw_file_name)
     } else {
-        raw_file_name
+        raw_file_name.clone()
     };
 
     if let Some(sz) = probe.total_size {
@@ -847,14 +887,10 @@ pub async fn download_direct(
     if use_parallel {
         let total_size = probe.total_size.unwrap();
 
-        let loaded_state: Option<RangeState> = if state_path.exists() && part_path.exists() {
-            std::fs::read_to_string(&state_path)
-                .ok()
-                .and_then(|s| serde_json::from_str::<RangeState>(&s).ok())
-                .filter(|st| st.url == url && st.total_size == total_size && !st.slices.is_empty())
-        } else {
-            None
-        };
+        let loaded_state = previous.filter(|st| {
+            resuming_same && file_name == raw_file_name && st.covers_file(total_size)
+                && part_path.metadata().is_ok_and(|m| m.len() == total_size)
+        });
 
         let slices_vec: Vec<Arc<ActiveSlice>> = if let Some(st) = loaded_state {
             st.slices
@@ -919,6 +955,7 @@ pub async fn download_direct(
         let bg_slices = shared_slices.clone();
         let bg_state_path = state_path.clone();
         let bg_url = url.to_string();
+        let bg_etag = probe.etag.clone();
         let bg_stop = stop_bg.clone();
         let bg_prog = progress.clone();
         let bg_target = active_target.clone();
@@ -950,7 +987,7 @@ pub async fn download_direct(
                 };
 
                 if last_flush.elapsed() >= Duration::from_millis(1200) {
-                    save_range_state(&bg_state_path, &bg_url, total_size, &guard);
+                    save_range_state(&bg_state_path, &bg_url, &bg_etag, total_size, &guard);
                     last_flush = Instant::now();
                 }
 
@@ -969,8 +1006,7 @@ pub async fn download_direct(
                         for slow in active_vec {
                             let rem = slow.remaining();
                             let s_bps = slow.speed_bps.load(Ordering::Relaxed) as f64;
-                            if rem >= 256 * 1024
-                                && rem <= 4 * 1024 * 1024
+                            if (256 * 1024..=4 * 1024 * 1024).contains(&rem)
                                 && avg_bps > 16_384.0
                                 && s_bps < avg_bps * 0.25
                                 && slow
@@ -1009,7 +1045,9 @@ pub async fn download_direct(
                                                 .timeout(Duration::from_secs(15)),
                                         );
                                         let Ok(resp) = req.send().await else { return };
-                                        if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+                                        if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT
+                                            || response_range(&resp) != Some((hedge_start, hedge_end, total_size))
+                                        {
                                             return;
                                         }
                                         let Ok(bytes) = resp.bytes().await else { return };
@@ -1245,8 +1283,9 @@ pub async fn download_direct(
                             .apply(client.get(target_url).header(RANGE, format!("bytes={}-{}", start_cur, end_now)));
                         match req.send().await {
                             Ok(resp)
-                                if resp.status() == reqwest::StatusCode::PARTIAL_CONTENT
-                                    || (resp.status().is_success()
+                                if (resp.status() == reqwest::StatusCode::PARTIAL_CONTENT
+                                    && response_range(&resp) == Some((start_cur, end_now, total_size)))
+                                    || (resp.status() == reqwest::StatusCode::OK
                                         && start_cur == 0
                                         && end_now.saturating_add(1) >= total_size) =>
                             {
@@ -1377,7 +1416,7 @@ pub async fn download_direct(
                                 if attempt > max_retries {
                                     slice.set_status("error");
                                     anyhow::bail!(
-                                        "thread #{} received HTTP {}",
+                                        "thread #{} received an invalid range response (HTTP {})",
                                         slice.id + 1,
                                         resp.status()
                                     );
@@ -1471,26 +1510,23 @@ pub async fn download_direct(
             anyhow::bail!("{}", CANCELLED_SENTINEL);
         }
         if paused_hit {
-            save_range_state(&state_path, url, total_size, &final_slices);
+            save_range_state(&state_path, url, &probe.etag, total_size, &final_slices);
             anyhow::bail!("{}", PAUSED_SENTINEL);
         }
         if let Some(err) = first_err {
-            save_range_state(&state_path, url, total_size, &final_slices);
+            save_range_state(&state_path, url, &probe.etag, total_size, &final_slices);
             return Err(err);
         }
 
-        let _ = file.sync_data();
+        anyhow::ensure!(final_done_bytes == total_size, "Incomplete parallel download");
+        file.sync_data()?;
         drop(final_slices);
         drop(file);
 
         let _ = std::fs::remove_file(&state_path);
-        if final_path.exists() {
-            let _ = std::fs::remove_file(&final_path);
-        }
-        std::fs::rename(&part_path, &final_path)?;
-
-        let (sha256, hash_status) =
-            verify_or_compute_hash(&final_path, total_size, opts.expected_sha256.as_deref());
+        let (sha256, hash_status) = finish_download(
+            &part_path, &final_path, total_size, opts.expected_sha256.as_deref(),
+        )?;
         let elapsed = started.elapsed().as_secs_f64().max(0.001);
         let fetched_bytes = final_done_bytes.saturating_sub(initial_bytes);
         let mbps = (fetched_bytes as f64 * 8.0) / (elapsed * 1_000_000.0);
@@ -1522,16 +1558,38 @@ pub async fn download_direct(
     let mut existing_len = std::fs::metadata(&part_path)
         .map(|m| m.len())
         .unwrap_or(0);
-    if !probe.accept_ranges {
+    // Only a matching single-stream checkpoint describes a contiguous prefix.
+    if !resuming_same || file_name != raw_file_name || !probe.accept_ranges
+        || previous.is_none_or(|st| !st.slices.is_empty())
+        || probe.total_size.is_some_and(|size| existing_len >= size)
+    {
         existing_len = 0;
     }
-    let total_guess = probe.total_size.unwrap_or(0);
+    if existing_len == 0 && part_path.exists() {
+        File::create(&part_path)?;
+    }
+    let checkpoint = RangeState {
+        url: url.to_owned(),
+        total_size: probe.total_size.unwrap_or(0),
+        etag: probe.etag.clone(),
+        slices: Vec::new(),
+    };
+    crate::manifest::write_atomic(&state_path, &serde_json::to_vec(&checkpoint)?)?;
+    let cancel_stream = || {
+        let _ = std::fs::remove_file(&state_path);
+        let _ = std::fs::remove_file(&part_path);
+    };
+    let mut total_guess = probe.total_size.unwrap_or(0);
     if let Some(ref p) = progress {
         p.total_bytes.store(total_guess, Ordering::Relaxed);
         p.done_bytes.store(existing_len, Ordering::Relaxed);
         p.chunks_total.store(1, Ordering::Relaxed);
         p.chunks_done.store(0, Ordering::Relaxed);
-        p.set_tuning_note("Single stream (server does not advertise ranges)");
+        p.set_tuning_note(if probe.accept_ranges {
+            "Single stream (resumable)"
+        } else {
+            "Single stream (server does not advertise ranges)"
+        });
         if let Ok(mut segs) = p.segments.write() {
             *segs = vec![SegmentSnapshot {
                 id: 0,
@@ -1551,7 +1609,7 @@ pub async fn download_direct(
     loop {
         if let Some(ref p) = progress {
             if p.is_cancelled() {
-                let _ = std::fs::remove_file(&part_path);
+                cancel_stream();
                 anyhow::bail!("{}", CANCELLED_SENTINEL);
             }
             if p.is_paused() {
@@ -1566,12 +1624,16 @@ pub async fn download_direct(
             req = req.header(RANGE, format!("bytes={}-", existing_len));
         }
         match req.send().await {
-            Ok(resp)
-                if resp.status().is_success()
-                    || resp.status() == reqwest::StatusCode::PARTIAL_CONTENT =>
-            {
-                let append =
-                    resp.status() == reqwest::StatusCode::PARTIAL_CONTENT && existing_len > 0;
+            Ok(resp) if matches!(resp.status(), reqwest::StatusCode::OK | reqwest::StatusCode::PARTIAL_CONTENT) => {
+                let append = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+                if append {
+                    let (start, end, size) = response_range(&resp)
+                        .context("Missing or invalid Content-Range")?;
+                    anyhow::ensure!(start == existing_len && end + 1 == size
+                        && (total_guess == 0 || size == total_guess),
+                        "Response does not match requested download range");
+                    total_guess = size;
+                }
                 if !append {
                     existing_len = 0;
                 }
@@ -1587,7 +1649,7 @@ pub async fn download_direct(
                     if let Some(ref p) = progress {
                         if p.is_cancelled() {
                             drop(file);
-                            let _ = std::fs::remove_file(&part_path);
+                            cancel_stream();
                             anyhow::bail!("{}", CANCELLED_SENTINEL);
                         }
                         if p.is_paused() {
@@ -1607,7 +1669,7 @@ pub async fn download_direct(
                                     let _ = file.flush();
                                     if progress.as_ref().map(|p| p.is_cancelled()).unwrap_or(false) {
                                         drop(file);
-                                        let _ = std::fs::remove_file(&part_path);
+                                        cancel_stream();
                                         anyhow::bail!("{}", CANCELLED_SENTINEL);
                                     }
                                     anyhow::bail!("{}", PAUSED_SENTINEL);
@@ -1618,7 +1680,7 @@ pub async fn download_direct(
                                     let _ = file.flush();
                                     if progress.as_ref().map(|p| p.is_cancelled()).unwrap_or(false) {
                                         drop(file);
-                                        let _ = std::fs::remove_file(&part_path);
+                                        cancel_stream();
                                         anyhow::bail!("{}", CANCELLED_SENTINEL);
                                     }
                                     anyhow::bail!("{}", PAUSED_SENTINEL);
@@ -1639,9 +1701,9 @@ pub async fn download_direct(
                     }
                 }
                 file.flush()?;
-                if stream_err.is_none() && total_guess > 0 && existing_len < total_guess {
+                if stream_err.is_none() && total_guess > 0 && existing_len != total_guess {
                     stream_err = Some(anyhow::anyhow!(
-                        "unexpected EOF ({}/{})",
+                        "unexpected download length ({}/{})",
                         existing_len,
                         total_guess
                     ));
@@ -1663,7 +1725,7 @@ pub async fn download_direct(
                     );
                     if !interruptible_sleep(wait, progress.as_ref()).await {
                         if progress.as_ref().map(|p| p.is_cancelled()).unwrap_or(false) {
-                            let _ = std::fs::remove_file(&part_path);
+                            cancel_stream();
                             anyhow::bail!("{}", CANCELLED_SENTINEL);
                         }
                         anyhow::bail!("{}", PAUSED_SENTINEL);
@@ -1687,7 +1749,7 @@ pub async fn download_direct(
                 .await
                 {
                     if progress.as_ref().map(|p| p.is_cancelled()).unwrap_or(false) {
-                        let _ = std::fs::remove_file(&part_path);
+                        cancel_stream();
                         anyhow::bail!("{}", CANCELLED_SENTINEL);
                     }
                     anyhow::bail!("{}", PAUSED_SENTINEL);
@@ -1703,7 +1765,7 @@ pub async fn download_direct(
                 );
                 if !interruptible_sleep(wait, progress.as_ref()).await {
                     if progress.as_ref().map(|p| p.is_cancelled()).unwrap_or(false) {
-                        let _ = std::fs::remove_file(&part_path);
+                        cancel_stream();
                         anyhow::bail!("{}", CANCELLED_SENTINEL);
                     }
                     anyhow::bail!("{}", PAUSED_SENTINEL);
@@ -1718,13 +1780,10 @@ pub async fn download_direct(
         p.set_segment_status(0, "done", Some(existing_len), Some(attempt));
     }
 
-    if final_path.exists() {
-        let _ = std::fs::remove_file(&final_path);
-    }
-    std::fs::rename(&part_path, &final_path)?;
-
-    let (sha256, hash_status) =
-        verify_or_compute_hash(&final_path, existing_len, opts.expected_sha256.as_deref());
+    let (sha256, hash_status) = finish_download(
+        &part_path, &final_path, existing_len, opts.expected_sha256.as_deref(),
+    )?;
+    let _ = std::fs::remove_file(&state_path);
     let elapsed = started.elapsed().as_secs_f64().max(0.001);
     let mbps = (downloaded_now as f64 * 8.0) / (elapsed * 1_000_000.0);
 
@@ -2092,6 +2151,29 @@ mod tests {
         );
     }
 
+    #[test]
+    fn validate_ranges_and_resume_coverage() {
+        assert_eq!(parse_byte_range("bytes 5-9/10"), Some((5, 9, 10)));
+        for invalid in ["bytes 4-3/10", "bytes 0-10/10", "bytes */10", "items 0-9/10"] {
+            assert_eq!(parse_byte_range(invalid), None);
+        }
+        let mut state = RangeState {
+            url: String::new(), etag: None, total_size: 10,
+            slices: vec![
+                PersistedSlice { id: 1, start: 5, end: 9, cursor: 7 },
+                PersistedSlice { id: 0, start: 0, end: 4, cursor: 5 },
+            ],
+        };
+        assert!(state.covers_file(10));
+        for start in [4, 6] {
+            state.slices[0].start = start;
+            assert!(!state.covers_file(10));
+        }
+        state.slices[0].start = 5;
+        state.slices[0].cursor = 11;
+        assert!(!state.covers_file(10));
+    }
+
     #[tokio::test]
     async fn parallel_range_verified_and_bad_200_rejected() {
         let data: Vec<u8> = (0..1_600_000usize).map(|i| (i % 251) as u8).collect();
@@ -2184,6 +2266,21 @@ mod tests {
         assert_eq!(rep.hash_status, "verified");
         assert_eq!(rep.sha256.as_deref(), Some(expected_sha.as_str()));
         assert_eq!(rep.total_bytes, 1_600_000);
+
+        let destination = out_dir.join("protected.bin");
+        std::fs::write(&destination, b"previous").unwrap();
+        for concurrency in [1, 4] {
+            let invalid = DownloadOptions {
+                concurrency,
+                expected_sha256: Some("0".repeat(64)),
+                output_name: Some("protected.bin".into()),
+                ..Default::default()
+            };
+            let err = download_direct(&client, &format!("http://{addr}/ok.bin"), &out_dir, &invalid, None)
+                .await.unwrap_err();
+            assert!(err.to_string().contains("SHA-256 mismatch"), "{err}");
+            assert_eq!(std::fs::read(&destination).unwrap(), b"previous");
+        }
 
         let bad_opts = DownloadOptions {
             concurrency: 4,

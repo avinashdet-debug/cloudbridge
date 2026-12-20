@@ -290,9 +290,9 @@ pub async fn serve_ui(
     cache: ChunkCache,
     port: u16,
     open_browser: bool,
+    cfg_path: PathBuf,
 ) -> Result<()> {
     cache.ensure_dirs()?;
-    let cfg_path = AppConfig::default_config_path();
     let jobs_path = cfg.jobs_state_path();
     let initial_jobs = load_persisted_jobs(&jobs_path);
     let limiter = SpeedLimiter::new(cfg.speed_limit_mbps);
@@ -551,7 +551,7 @@ fn spawn_scheduler_and_resume_watcher(state: UiState) {
             // Latency-aware Smart Auto-QoS: sample RTT every ~4s while downloading.
             if !cfg.auto_qos || running_count == 0 {
                 state.limiter.set_qos_factor(1.0);
-            } else if qos_tick % 2 == 0 {
+            } else if qos_tick.is_multiple_of(2) {
                 let t0 = std::time::Instant::now();
                 if http_client(&state)
                     .await
@@ -684,6 +684,10 @@ static LAST_APP_WINDOW_LAUNCH: std::sync::OnceLock<std::sync::Mutex<Option<std::
     std::sync::OnceLock::new();
 
 pub fn open_sized_app_window(url: &str, width: u32, height: u32, profile_name: &str) {
+    if std::env::var("CLOUDBRIDGE_HEADLESS").as_deref() == Ok("1") {
+        println!("CloudBridge window {url}");
+        return;
+    }
     #[cfg(target_os = "windows")]
     {
         if profile_name == "app_window" {
@@ -1673,10 +1677,6 @@ async fn spawn_direct_job(
     });
 }
 
-fn url_without_query(url: &str) -> &str {
-    url.split('?').next().unwrap_or(url).trim_end_matches('/')
-}
-
 async fn handle_add_direct(
     state: UiState,
     req: DirectFetchReq,
@@ -1727,11 +1727,9 @@ async fn handle_add_direct(
         .filter(|s| !s.trim().is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| guess_name_from_url(&trimmed_url));
-    let candidate_base = url_without_query(&trimmed_url).to_ascii_lowercase();
-    let generic_name = candidate_name.eq_ignore_ascii_case("download.bin");
     let headers = req.headers.unwrap_or_default();
 
-    // Prevent duplicate downloads (exact URL, same non-generic filename, or same base path).
+    // Query strings and path case can identify completely different files.
     let existing_match = {
         let list = state.jobs.read().await;
         list.iter()
@@ -1740,12 +1738,8 @@ async fn handle_add_direct(
                     return false;
                 }
                 let exact_url = j.target.trim() == trimmed_url;
-                let same_file = !generic_name && j.file_name.eq_ignore_ascii_case(&candidate_name);
-                let same_base = !generic_name
-                    && url_without_query(&j.target).eq_ignore_ascii_case(&candidate_base);
-
                 match j.status.as_str() {
-                    "running" | "paused" | "scheduled" => exact_url || same_file || same_base,
+                    "running" | "paused" | "scheduled" | "queued" => exact_url,
                     "completed" => exact_url && PathBuf::from(&j.save_path).is_file(),
                     _ => false,
                 }
@@ -1754,15 +1748,15 @@ async fn handle_add_direct(
     };
 
     if let Some(existing) = existing_match {
-        if existing.status == "running" {
+        if matches!(existing.status.as_str(), "running" | "queued" | "scheduled") {
             return (
                 StatusCode::OK,
                 Json(serde_json::json!({
                     "ok": true,
                     "duplicate": true,
-                    "status": "running",
+                    "status": existing.status,
                     "id": existing.id,
-                    "message": format!("Already downloading: {}", existing.file_name),
+                    "message": format!("Already in CloudBridge: {}", existing.file_name),
                 })),
             );
         }
@@ -1778,7 +1772,7 @@ async fn handle_add_direct(
                 })),
             );
         }
-        // If paused or scheduled, reuse & resume the existing entry instead of spawning a duplicate!
+        // A paused download can resume without creating a duplicate.
         let cfg = state.cfg.read().await.clone();
         let concurrency = req
             .concurrency
@@ -1829,13 +1823,24 @@ async fn handle_add_direct(
 
     // Queue as "scheduled" if requested outside window OR "queued" if max simultaneous reached.
     let should_schedule = req.scheduled.unwrap_or(false) && !cfg.within_schedule_now();
-    let active_now = {
+    let (active_now, available) = {
         let list = state.jobs.read().await;
-        list.iter().filter(|j| j.status == "running").count()
+        let name = crate::sysinfo::available_name(&candidate_name, |name| {
+            list.iter().any(|job| {
+                matches!(job.status.as_str(), "running" | "paused" | "queued" | "scheduled")
+                    && job.file_name.eq_ignore_ascii_case(name)
+            })
+        });
+        (list.iter().filter(|j| j.status == "running").count(), name)
+    };
+    let output_name = if available != candidate_name {
+        Some(available.clone())
+    } else {
+        req.output_name.filter(|s| !s.trim().is_empty())
     };
     let should_queue = !should_schedule && active_now >= cfg.max_active_downloads.max(1);
     if should_schedule || should_queue {
-        let initial_name = candidate_name;
+        let initial_name = available;
         let cat = classify_category(&initial_name, None);
         let save_dir = resolve_save_dir(&cfg, &cat);
         if headers.referer.is_some() || headers.cookie.is_some() || headers.user_agent.is_some() {
@@ -1919,7 +1924,7 @@ async fn handle_add_direct(
         state.clone(),
         id.clone(),
         trimmed_url,
-        req.output_name.filter(|s| !s.trim().is_empty()),
+        output_name,
         concurrency,
         auto_tune,
         req.mirrors,
@@ -2009,17 +2014,11 @@ async fn api_extension_add(
 
         // Prune stale pending entries (> 15 min) and reuse active match.
         // Suppress rapid duplicate popups within 5s, but reopen if user closed the dialog with X and re-clicked.
-        let base_url = url_without_query(&trimmed_url).to_ascii_lowercase();
         let existing_match = {
             let mut map = state.pending.write().await;
             map.retain(|_, p| p.created_at.elapsed() < std::time::Duration::from_secs(900));
             map.values()
-                .find(|p| {
-                    p.url == trimmed_url
-                        || (!file_name.eq_ignore_ascii_case("download.bin")
-                            && (p.file_name.eq_ignore_ascii_case(&file_name)
-                                || url_without_query(&p.url).eq_ignore_ascii_case(&base_url)))
-                })
+                .find(|p| p.url == trimmed_url)
                 .map(|p| (p.id.clone(), p.created_at.elapsed()))
         };
         if let Some((pid, age)) = existing_match {
@@ -2090,8 +2089,6 @@ async fn api_pending_get(
         );
     };
     let dl_dir = state.cfg.read().await.download_dir.display().to_string();
-    let base = url_without_query(&p.url).to_ascii_lowercase();
-    let generic = p.file_name.eq_ignore_ascii_case("download.bin");
     let dup = {
         let list = state.jobs.read().await;
         list.iter()
@@ -2100,10 +2097,8 @@ async fn api_pending_get(
                     return false;
                 }
                 let exact = j.target.trim() == p.url.trim();
-                let same_file = !generic && j.file_name.eq_ignore_ascii_case(&p.file_name);
-                let same_base = !generic && url_without_query(&j.target).eq_ignore_ascii_case(&base);
                 match j.status.as_str() {
-                    "running" | "paused" | "scheduled" => exact || same_file || same_base,
+                    "running" | "paused" | "scheduled" | "queued" => exact,
                     "completed" => exact && PathBuf::from(&j.save_path).is_file(),
                     _ => false,
                 }
@@ -2699,7 +2694,7 @@ async fn api_grab_links(Json(req): Json<GrabLinksReq>) -> Json<serde_json::Value
     for token in req.text.split(|c: char| {
         c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '(' | ')' | '[' | ']' | '{' | '}')
     }) {
-        let trimmed = token.trim_end_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '!'));
+        let trimmed = token.trim_end_matches(['.', ',', ';', ':', '!']);
         if (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
             && trimmed.len() > 10
             && seen.insert(trimmed.to_string())
@@ -3342,9 +3337,15 @@ async fn api_cloud_submit(
 async fn api_cloud_jobs(State(state): State<UiState>) -> Json<serde_json::Value> {
     let cfg = state.cfg.read().await.clone();
     let client = http_client(&state).await;
-    let runs = list_github_runs(&client, &cfg).await.ok();
-    let releases = list_github_releases(&client, &cfg).await.ok();
+    let (runs, releases) = tokio::join!(
+        list_github_runs(&client, &cfg),
+        list_github_releases(&client, &cfg)
+    );
+    let errors: Vec<_> = [runs.as_ref().err(), releases.as_ref().err()]
+        .into_iter().flatten().map(ToString::to_string).collect();
     Json(serde_json::json!({
+        "ok": errors.is_empty(),
+        "errors": errors,
         "runs": runs.unwrap_or_default(),
         "releases": releases.unwrap_or_default(),
     }))

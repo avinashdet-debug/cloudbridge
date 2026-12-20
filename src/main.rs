@@ -163,7 +163,8 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    let cfg = AppConfig::load(cli.config.as_deref())?;
+    let cfg_path = cli.config.unwrap_or_else(AppConfig::default_config_path);
+    let cfg = AppConfig::load(Some(&cfg_path))?;
     let cache = ChunkCache::new(cfg.cache_dir.clone());
 
     match cmd {
@@ -277,7 +278,7 @@ async fn main() -> Result<()> {
             }
             println!("Benchmarking {} endpoints on your current connection...", eps.len());
             let results = bench_endpoints(&client, &eps).await;
-            println!("\n{:<28} {:<12} {:<14} {}", "Endpoint", "TTFB", "Speed", "Status");
+            println!("\n{:<28} {:<12} {:<14} Status", "Endpoint", "TTFB", "Speed");
             println!("{}", "-".repeat(72));
             for r in results {
                 if r.ok {
@@ -367,7 +368,7 @@ async fn main() -> Result<()> {
             lan::serve_lan(cache, &bind).await?;
         }
         Commands::Ui { port, no_open } => {
-            ui::serve_ui(cfg, cache, port, !no_open).await?;
+            ui::serve_ui(cfg, cache, port, !no_open, cfg_path).await?;
         }
         Commands::Capture { url, port } => {
             let trimmed = url.trim().to_string();
@@ -398,7 +399,7 @@ async fn main() -> Result<()> {
             let cfg_bg = cfg.clone();
             let cache_bg = cache.clone();
             let srv = tokio::spawn(async move {
-                let _ = ui::serve_ui(cfg_bg, cache_bg, port, false).await;
+                let _ = ui::serve_ui(cfg_bg, cache_bg, port, false, cfg_path).await;
             });
             for _ in 0..25 {
                 tokio::time::sleep(std::time::Duration::from_millis(150)).await;

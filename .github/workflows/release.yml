@@ -27,8 +27,26 @@ jobs:
       - name: Run unit & integration tests
         run: cargo test --locked
 
+      - name: Check dashboard and browser extensions
+        run: node --test tests/browser.test.cjs
+
       - name: Build Windows release binary
-        run: cargo build --release
+        run: cargo build --release --locked
+
+      - name: Exercise Windows download and resume behavior
+        run: python tests/download_smoke.py
+
+      - name: Build and test Windows installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) {
+            choco install innosetup --yes --no-progress
+          }
+          ./tests/installer.ps1 -Compiler $iscc
+          New-Item -ItemType Directory -Force release_out | Out-Null
+          & $iscc /Q "/O$PWD\release_out" installer\CloudBridge.iss
+          if ($LASTEXITCODE) { throw "Installer build failed" }
 
       - name: Package Windows release zip & SHA-256 checksum
         shell: pwsh
@@ -79,7 +97,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build Windows BitTorrent-enabled release binary
-        run: cargo build --release --features torrent
+        run: cargo build --release --locked --features torrent
 
       - name: Package Windows full-torrent zip & SHA-256 checksum
         shell: pwsh
@@ -159,7 +177,7 @@ jobs:
         run: cargo test --locked
 
       - name: Build Linux release binary
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Package Linux tar.gz
         run: |
@@ -189,7 +207,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build macOS release binary
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Package macOS tar.gz
         run: |

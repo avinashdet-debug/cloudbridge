@@ -310,8 +310,10 @@ mod tests {
 
     #[test]
     fn schedule_disabled_and_equal_always_allow() {
-        let mut cfg = AppConfig::default();
-        cfg.schedule_enabled = false;
+        let mut cfg = AppConfig {
+            schedule_enabled: false,
+            ..AppConfig::default()
+        };
         assert!(cfg.within_schedule_now());
         cfg.schedule_enabled = true;
         cfg.schedule_start = "04:00".to_string();

@@ -225,7 +225,7 @@ fn build_track_from_template(
             .ok_or_else(|| anyhow::anyhow!("DASH SegmentTemplate missing duration/SegmentTimeline"))?;
         let mpd_dur = total_duration_secs
             .ok_or_else(|| anyhow::anyhow!("DASH MPD missing mediaPresentationDuration"))?;
-        let count = ((mpd_dur * timescale) / seg_dur).ceil().max(1.0).min(5000.0) as u64;
+        let count = ((mpd_dur * timescale) / seg_dur).ceil().clamp(1.0, 5000.0) as u64;
         for i in 0..count {
             let rel = apply_template(&media_tpl, rep_id, bw, Some(start_num + i), None);
             urls.push(base.join(&rel)?.to_string());
@@ -626,7 +626,7 @@ pub async fn download_dash(
             }
             std::fs::rename(v_path, &final_path)?;
             std::fs::rename(a_path, &audio_out)?;
-            note = format!("DASH saved video + .audio.m4a (install FFmpeg to auto-mux)");
+            note = "DASH saved video + .audio.m4a (install FFmpeg to auto-mux)".to_string();
         }
     } else {
         if final_path.exists() {

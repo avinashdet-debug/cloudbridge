@@ -989,7 +989,7 @@ const state = {
   filter: 'all',
   selectedId: null,
   selectedIds: new Set(),
-  lastCompletedIds: new Set(),
+  lastCompletedIds: null,
   notifySound: true,
   ffmpegAvailable: false,
   defenderAvailable: false,
@@ -1174,10 +1174,14 @@ async function loadStatus() {
   } catch {}
 }
 
+let jobsUnavailable = false;
 function updateNetworkPill() {
   const pill = document.getElementById('netPill');
   const txt = document.getElementById('netText');
-  if (navigator.onLine) {
+  if (navigator.onLine && jobsUnavailable) {
+    pill.classList.add('offline');
+    txt.textContent = 'CloudBridge disconnected · Retrying';
+  } else if (navigator.onLine) {
     pill.classList.remove('offline');
     txt.textContent = 'Online · Auto-Resume';
   } else {
@@ -1231,14 +1235,25 @@ function drawSparkline() {
   ctx.stroke();
 }
 
+let pollingJobs = false;
 async function pollJobs() {
+  if (pollingJobs) return;
+  pollingJobs = true;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
   try {
-    const r = await fetch('/api/jobs');
+    const r = await fetch('/api/jobs', {signal: controller.signal});
+    if (!r.ok) throw new Error('Jobs unavailable');
     const d = await r.json();
-    state.jobs = d.jobs || [];
+    if (!Array.isArray(d.jobs)) throw new Error('Invalid jobs response');
+    if (jobsUnavailable) {
+      jobsUnavailable = false;
+      updateNetworkPill();
+    }
+    state.jobs = d.jobs;
     // Play subtle chime when a previously-running job newly completes.
     const nowDone = new Set(state.jobs.filter(j => j.status === 'completed').map(j => j.id));
-    if (state.lastCompletedIds.size > 0 || state.jobs.some(j => j.status === 'running')) {
+    if (state.lastCompletedIds !== null) {
       for (const id of nowDone) {
         if (!state.lastCompletedIds.has(id)) {
           const item = state.jobs.find(j => j.id === id);
@@ -1266,7 +1281,13 @@ async function pollJobs() {
     updateCounts();
     renderJobs();
     renderInspector();
-  } catch {}
+  } catch {
+    jobsUnavailable = true;
+    updateNetworkPill();
+  } finally {
+    clearTimeout(timeout);
+    pollingJobs = false;
+  }
 }
 
 function updateCounts() {

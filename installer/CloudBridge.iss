@@ -9,7 +9,13 @@
 #define EdgeStoreExtId ""
 
 [Setup]
+#ifdef SmokeTest
+AppId=CloudBridgeIsolatedSmokeTest
+CreateUninstallRegKey=no
+UsePreviousAppDir=no
+#else
 AppId={{8E3C2D6F-4B9A-4D7E-A1F2-9B5C3E7A1D04}
+#endif
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
@@ -53,6 +59,7 @@ Source: "Setup-Browser-Extensions.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\extension\*"; DestDir: "{app}\extension"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\extension-firefox\*"; DestDir: "{app}\extension-firefox"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+#ifndef SmokeTest
 [Icons]
 Name: "{autoprograms}\{#MyAppName}\{#MyAppName}"; Filename: "wscript.exe"; Parameters: """{app}\Start-CloudBridge-Hidden.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\cloudbridge.ico"; Comment: "Open CloudBridge Download Manager"
 Name: "{autoprograms}\{#MyAppName}\Setup Browser Extensions"; Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\Setup-Browser-Extensions.ps1"""; WorkingDir: "{app}"; IconFilename: "{app}\cloudbridge.ico"; Comment: "Detect installed browsers and open their extension pages"
@@ -78,34 +85,19 @@ Root: HKCU; Subkey: "Software\Microsoft\Edge\Extensions\{#EdgeStoreExtId}"; Valu
 Filename: "wscript.exe"; Parameters: """{app}\Start-CloudBridge-Hidden.vbs"""; WorkingDir: "{app}"; Description: "Launch CloudBridge Download Manager now"; Flags: nowait postinstall skipifsilent
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\Setup-Browser-Extensions.ps1"""; WorkingDir: "{app}"; Description: "Open browser extension setup wizard (Chrome, Edge, Brave, Opera, Firefox)"; Flags: nowait postinstall skipifsilent
 
-[UninstallRun]
-Filename: "taskkill.exe"; Parameters: "/F /IM cloudbridge.exe"; Flags: runhidden; RunOnceId: "StopCloudBridge"
+#endif
 
 [Code]
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+#ifndef SmokeTest
+// Let Inno Setup's Restart Manager handle files in use during upgrades.
+// Stop only the executable in this installation after uninstall is confirmed.
+procedure StopInstalledApp();
 var
-  ResultCode: Integer;
+  Code: Integer;
 begin
-  Exec('taskkill.exe', '/F /IM cloudbridge.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Result := '';
-end;
-
-procedure CloseAppHostWindows();
-var
-  ResultCode: Integer;
-begin
-  Exec('powershell.exe',
-    '-NoProfile -WindowStyle Hidden -Command "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match ''CloudBridge\\(app_window|confirm_window)'' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"',
-    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-end;
-
-function InitializeUninstall(): Boolean;
-var
-  ResultCode: Integer;
-begin
-  Exec('taskkill.exe', '/F /IM cloudbridge.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  CloseAppHostWindows();
-  Result := True;
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -NonInteractive -Command "Get-Process -Name cloudbridge -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path (Get-Location) ''cloudbridge.exe'') } | Stop-Process -Force"',
+    ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -113,6 +105,7 @@ var
   LocalData: String;
   RoamingData: String;
 begin
+  if CurUninstallStep = usUninstall then StopInstalledApp();
   if CurUninstallStep = usPostUninstall then
   begin
     LocalData := ExpandConstant('{localappdata}\CloudBridge');
@@ -127,9 +120,13 @@ begin
                 '(Your downloaded files in Downloads will NOT be deleted.)',
                 mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
       begin
-        DelTree(LocalData, True, True, True);
-        DelTree(RoamingData, True, True, True);
+        DeleteFile(RoamingData + '\config.toml');
+        DeleteFile(LocalData + '\jobs.json');
+        DeleteFile(LocalData + '\host_profiles.json');
+        DeleteFile(RoamingData + '\jobs.json');
+        DeleteFile(RoamingData + '\host_profiles.json');
       end;
     end;
   end;
 end;
+#endif

@@ -60,8 +60,13 @@ pub fn ensure_disk_space(dir: &Path, required_bytes: u64) -> Result<()> {
 /// Generates a non-colliding output filename (`file (1).ext`, `file (2).ext`, ...) when
 /// a completed file already exists at `dir.join(file_name)`.
 pub fn resolve_unique_filename(dir: &Path, file_name: &str) -> String {
-    let candidate = dir.join(file_name);
-    if !candidate.exists() {
+    available_name(file_name, |name| {
+        dir.join(name).exists() || dir.join(format!("{name}.part")).exists()
+    })
+}
+
+pub fn available_name(file_name: &str, taken: impl Fn(&str) -> bool) -> String {
+    if !taken(file_name) {
         return file_name.to_string();
     }
     let p = Path::new(file_name);
@@ -74,7 +79,7 @@ pub fn resolve_unique_filename(dir: &Path, file_name: &str) -> String {
     };
     for idx in 1..1000 {
         let next = format!("{} ({}){}", stem, idx, ext);
-        if !dir.join(&next).exists() {
+        if !taken(&next) {
             return next;
         }
     }

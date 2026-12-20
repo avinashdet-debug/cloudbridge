@@ -1,6 +1,5 @@
 const API_BASE = "http://127.0.0.1:8787";
 const MIN_SNIFF_BYTES = 2 * 1024 * 1024; // 2 MB threshold for badge detection
-const DUPLICATE_WINDOW_MS = 15000;
 const BLOCKED_HOSTS = [
   "youtube.com",
   "youtu.be",
@@ -14,7 +13,7 @@ const BLOCKED_HOSTS = [
   "spotify.com",
 ];
 const detectedByTab = new Map(); // tabId -> [{ url, name, size, type, referer }]
-const recentCaptures = new Map(); // normalizedUrl -> timestamp
+const pendingCaptures = new Map();
 
 function isBlockedHost(url) {
   if (!url) return false;
@@ -136,28 +135,14 @@ async function gatherSessionHeaders(url, refererHint) {
   return headers;
 }
 
-function normalizeUrlKey(url) {
-  try {
-    const u = new URL(url);
-    return `${u.origin}${u.pathname}`.toLowerCase();
-  } catch {
-    return String(url || "").split("?")[0].toLowerCase();
+// Wait for the shared result before cancelling any browser download.
+function captureOnce(url, name, referrer) {
+  const key = JSON.stringify([url.split("#")[0], name]);
+  if (!pendingCaptures.has(key)) {
+    pendingCaptures.set(key, sendToCloudBridge(url, name, referrer)
+      .finally(() => pendingCaptures.delete(key)));
   }
-}
-
-function isRecentDuplicate(url) {
-  const key = normalizeUrlKey(url);
-  const now = Date.now();
-  for (const [k, ts] of recentCaptures.entries()) {
-    if (now - ts > DUPLICATE_WINDOW_MS) recentCaptures.delete(k);
-  }
-  if (recentCaptures.has(key)) return true;
-  recentCaptures.set(key, now);
-  return false;
-}
-
-function clearRecentDuplicate(url) {
-  recentCaptures.delete(normalizeUrlKey(url));
+  return pendingCaptures.get(key);
 }
 
 async function sendToCloudBridge(url, outputName, refererHint) {
@@ -406,21 +391,9 @@ function tryInterceptDownload(item) {
         void chrome.runtime.lastError;
       });
 
-      // Skip rapid duplicate triggers for the exact same file.
-      if (isRecentDuplicate(url)) {
-        chrome.downloads.cancel(item.id, () => {
-          void chrome.runtime.lastError;
-          chrome.downloads.erase({ id: item.id }, () => {
-            void chrome.runtime.lastError;
-          });
-        });
-        notify("Duplicate Skipped", "Already sent to CloudBridge.");
-        return;
-      }
-
       try {
         const name = filenameFromPath(item.filename);
-        const out = await sendToCloudBridge(url, name, item.referrer || null);
+        const out = await captureOnce(url, name, item.referrer || null);
         if (out && out.ok) {
           chrome.downloads.cancel(item.id, () => {
             void chrome.runtime.lastError;
@@ -439,15 +412,12 @@ function tryInterceptDownload(item) {
             );
           }
         } else {
-          clearRecentDuplicate(url);
           recordCaptureError((out && out.error) || "CloudBridge rejected capture");
           chrome.downloads.resume(item.id, () => {
             void chrome.runtime.lastError;
           });
         }
       } catch (err) {
-        // Release dedup lock so a retry right after starting CloudBridge succeeds!
-        clearRecentDuplicate(url);
         recordCaptureError(`Capture fallback to browser: ${err?.message || err}`);
         chrome.downloads.resume(item.id, () => {
           void chrome.runtime.lastError;

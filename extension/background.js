@@ -50,6 +50,14 @@ function guessStreamName(url) {
 }
 
 chrome.runtime.onInstalled.addListener(() => {
+  // Only refresh our exact setup page, so newly installed scripts can run.
+  chrome.tabs.query({url: "http://127.0.0.1/chrome-setup"}, tabs => {
+    for (const tab of tabs || []) {
+      if (tab.id != null && tab.url === API_BASE + "/chrome-setup") {
+        chrome.tabs.reload(tab.id).catch(() => {});
+      }
+    }
+  });
   chrome.storage.local.get({ autoCapture: true, videoOverlay: true }, (data) => {
     const patch = {};
     if (data.autoCapture === undefined) patch.autoCapture = true;
@@ -255,6 +263,23 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
 });
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg?.type === "CLOUDBRIDGE_SETUP") {
+    if (sender.url !== API_BASE + "/chrome-setup" || sender.frameId !== 0) return false;
+    const version = chrome.runtime.getManifest().version;
+    chrome.storage.local.get({autoCapture:true}, async settings => {
+      try {
+        const r = await fetch(API_BASE + "/api/health", {
+          cache:"no-store", signal:AbortSignal.timeout(2500)
+        });
+        const app = await r.json();
+        if (!r.ok || app.app !== "CloudBridge" || app.ok !== true) throw Error();
+        sendResponse({version, online:true, appVersion:app.version, capture:settings.autoCapture});
+      } catch {
+        sendResponse({version, online:false});
+      }
+    });
+    return true;
+  }
   if (msg && msg.type === "GET_DETECTED") {
     const tabId = msg.tabId ?? sender?.tab?.id;
     sendResponse({ items: (tabId >= 0 && detectedByTab.get(tabId)) || [] });

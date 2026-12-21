@@ -3,14 +3,14 @@
 # CloudBridge
 
 **High-speed, open-source Windows download manager written in Rust.**  
-Multi-segment acceleration · Adaptive auto-tuning · Browser extensions · LAN/USB offline transfer · Free cloud worker integration
+Multi-segment acceleration · Adaptive auto-tuning · Browser extensions · LAN/USB offline transfer · Verified mirror discovery
 
 [![Release](https://img.shields.io/github/v/release/avinashdet-debug/cloudbridge?include_prereleases&style=flat-square&color=38bdf8)](https://github.com/avinashdet-debug/cloudbridge/releases)
 [![Build](https://img.shields.io/github/actions/workflow/status/avinashdet-debug/cloudbridge/release.yml?branch=main&style=flat-square&label=Windows%20CI)](https://github.com/avinashdet-debug/cloudbridge/actions)
 [![License: MIT](https://img.shields.io/badge/License-MIT-34d399?style=flat-square)](LICENSE)
 [![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-f97316?style=flat-square)](https://www.rust-lang.org/)
 
-### [CloudBridge v0.9.2 · Windows installer (unsigned pre-release)](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.9.2/CloudBridge-Setup-v0.9.2.exe)
+### CloudBridge v0.9.5 · Windows release candidate
 
 </div>
 
@@ -18,9 +18,9 @@ Multi-segment acceleration · Adaptive auto-tuning · Browser extensions · LAN/
 
 ## Overview
 
-**CloudBridge** is a lightweight, privacy-first, open-source desktop download manager built in pure Rust (`tokio`, `reqwest` with `rustls`, `axum`, `zstd`, `sha2`, Win32 tray API). It pairs a native standalone desktop window and Windows system tray icon with Chromium and Firefox browser extensions, resilient exact-byte resume across dropped connections, and optional free cloud-worker offloading.
+**CloudBridge** is a lightweight, privacy-first, open-source desktop download manager built in pure Rust (`tokio`, `reqwest` with `rustls`, `axum`, `zstd`, `sha2`, Win32 tray API). It pairs a native standalone desktop window and Windows system tray icon with Chromium and Firefox browser extensions, conditional HTTP resume and checksum verification.
 
-> **Reality Check:** No software can bypass your ISP plan's physical bandwidth limit or transfer internet bytes onto your PC with zero network usage. CloudBridge maximizes *real* speed and reliability through parallel range streaming, adaptive concurrency tuning, zero-loss resume, deduplication, compression, and local LAN/USB sharing.
+> **Reality Check:** No software can bypass your ISP plan's physical bandwidth limit or transfer internet bytes onto your PC with zero network usage. CloudBridge maximizes *real* speed and reliability through parallel range streaming, adaptive concurrency tuning, conditional resume, deduplication, compression, and local LAN/USB sharing.
 
 ---
 
@@ -33,9 +33,10 @@ Multi-segment acceleration · Adaptive auto-tuning · Browser extensions · LAN/
 - **Speculative Tail Hedging** — races a duplicate HTTP Range request on the final 1–2 stalled slices (`< 25%` avg speed, `256 KB–4 MB` remaining) with per-slice write locking to eliminate slow-tail hangs.
 - **Latency-Aware Smart Auto-QoS** *(opt-in)* — samples ping RTT while downloading, smoothly eases bandwidth on latency spikes (calls/gaming/browsing), and recovers automatically once quiet.
 - **Smart Cross-Mirror Content Dedup** — tracks strong `ETag` + byte size on completed files and warns when an identical file is already saved on disk from a different URL or mirror.
-- **Multi-Mirror Racing** — supply multiple identical mirror URLs for a single file; workers dynamically route around slow or failing mirrors.
+- **Multi-Mirror Racing** — use additional URLs for the same file and a trusted SHA-256 digest. With range support, at least 1 MiB and multiple workers, the engine starts with 512 KiB ranges and adjusts them up to 16 MiB using measured speed, load and failures. Without a checksum, only the original source is used.
+- **Automatic mirror discovery** uses Link headers with rel=duplicate and a SHA-256 checksum from Repr-Digest, Digest or the user. It reads the successful HTTPS probe response and tries up to eight advertised alternatives. Mirrors do not receive the browser's cookie or referrer. The server can learn your IP address. Disable this in Settings with “Discover verified mirrors automatically”. Discovery is off for an explicit CloudBridge proxy. Loopback fixtures may advertise same-origin paths only. Redirect-only metadata and external search services are not used.
 - **Duplicate-Download Guard** — prevents accidental double-downloads by exact URL, base path (even when signed query tokens rotate), and filename.
-- **Refresh Expired Download Link** — paste a fresh signed URL into any paused/failed download and resume from the exact byte already saved on disk.
+- **Refresh Expired Download Link** — paste a fresh signed URL into any paused/failed download to retry the download. A new URL requires a matching expected checksum to reuse saved HTTP progress.
 
 ### Desktop Experience & Queue Control
 - **Native Standalone App Window & Custom Modals** — opens in its own dedicated window (no browser tabs or address bar) via `CloudBridge` Desktop / Start Menu shortcuts, with dark-mode in-app confirmation and prompt dialogs (zero raw `127.0.0.1:8787 says` browser popups).
@@ -62,7 +63,7 @@ Multi-segment acceleration · Adaptive auto-tuning · Browser extensions · LAN/
 - **Per-File Speed Limits** — cap or uncap individual downloads live from the Inspector (**Limit**) while keeping your global speed limit independent.
 - **Live System Tray Tooltip** — hover over the tray icon beside the clock to see live progress percentage, active count, and Mbps speed.
 - **Optional BitTorrent / `magnet:` Engine** — compile with `--features torrent` (powered by pure-Rust `librqbit`) for legal, open-source torrents like Linux ISOs and public datasets.
-- **Automated Test Suite** — `23` `cargo test` unit and integration tests run in GitHub Actions CI covering Range integrity, `200 OK` rejection, Clipboard URL filtering, Domain Speed Memory, Latency-Aware Auto-QoS, resumable HLS & DASH, FTP `REST` resume, multi-level Site Grabber, Metalink parsing, manifest traversal guards, and Windows filename sanitization.
+- **Automated Test Suite** — `cargo test` unit and integration tests run in GitHub Actions CI covering Range integrity, `200 OK` rejection, Clipboard URL filtering, Domain Speed Memory, Latency-Aware Auto-QoS, resumable HLS & DASH, FTP `REST` resume, multi-level Site Grabber, Metalink parsing, manifest traversal guards, and Windows filename sanitization.
 - **WinGet & Code Signing Ready** — includes validated WinGet v1.9.0 manifests (`packaging/winget/`) and a SignPath signing workflow with signature and timestamp checks (see `packaging/SIGNING_AND_WINGET.md`).
 - **Completion Chime** — optional subtle audio alert and toast notification when a transfer finishes.
 
@@ -79,8 +80,8 @@ Multi-segment acceleration · Adaptive auto-tuning · Browser extensions · LAN/
 
 *(Note: YouTube and encrypted/DRM-protected media are intentionally excluded.)*
 
-### Cloud Worker, Dedup Cache & Zero-Internet Transfer
-- **Free Cloud Worker (`.github/workflows/cloud-fetch.yml`)** — offload slow/expiring downloads or large archives to a GitHub Actions runner; optionally keep only a subpath inside `.zip`/`.tar*`, compress with `zstd`, split into SHA-256-verified chunks, and publish a `manifest.json` release.
+### Project history, deduplication and offline transfers
+- GitHub integration reads workflow and release history. The previous URL submission command and relay workflow have been retired. Public release assets are visible to anyone with repository access.
 - **Cloudflare R2 & Oracle Always Free Ready** — plug in your R2 public URL or Oracle Always Free peer directly inside **Settings** for automatic benchmarking and chunk pulls.
 - **Local LAN / Wi-Fi Peer Server (`serve-lan`)** — share cached chunks across devices on the same Wi-Fi/hotspot with zero internet data used.
 - **Offline USB Import (`pack` / `unpack`)** — compress, split, transport by USB drive, verify SHA-256, and reassemble atomically on an offline PC.
@@ -89,21 +90,15 @@ Multi-segment acceleration · Adaptive auto-tuning · Browser extensions · LAN/
 
 ## Installation (Windows)
 
-### Option 1 — Windows installer (unsigned pre-release)
+### Option 1 — Windows installer (unsigned preview)
 
-| Package | Direct Download | Notes |
-| --- | --- | --- |
-| **Windows Installer (`.exe`)** | **[CloudBridge-Setup-v0.9.2.exe](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.9.2/CloudBridge-Setup-v0.9.2.exe)** | Includes BitTorrent/`magnet:`, optional startup, shortcuts and bundled extensions |
-| **Portable Build (`.zip`)** | [cloudbridge-v0.9.2-windows-x64.zip](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.9.2/cloudbridge-v0.9.2-windows-x64.zip) | Compact standard portable build (no installer) |
-| **Portable + BitTorrent (`.zip`)** | [cloudbridge-v0.9.2-windows-x64-full-torrent.zip](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.9.2/cloudbridge-v0.9.2-windows-x64-full-torrent.zip) | Built with `--features torrent` (CI release matrix) |
-| **Chromium Extension (`.zip`)** | [cloudbridge-chromium-v0.9.2.zip](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.9.2/cloudbridge-chromium-v0.9.2.zip) | Chrome, Edge, Brave, Opera, Vivaldi, Arc |
-| **Firefox Extension (`.zip`)** | [cloudbridge-firefox-v0.9.2.zip](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.9.2/cloudbridge-firefox-v0.9.2.zip) | Firefox 142+ · unpack for temporary installation |
+1. Finish active downloads and exit previous CloudBridge copies from the tray. Run the supplied CloudBridge-Setup-v0.9.5.exe. The default install folder is %LOCALAPPDATA%\Programs\CloudBridge.
+2. On Finish, leave the launch and Chrome check selected. Silent installs skip both. Use the new CloudBridge shortcut, especially if you still have an older portable copy.
+3. Chrome opens http://127.0.0.1:8787/chrome-setup in the active profile. If connected, the page shows the app version, extension version and automatic capture preference.
+4. If there is no response, check chrome://extensions. Reload an existing unpacked copy if it points to the installed folder. For a new copy, enable Developer mode and choose Load unpacked, then select the extension folder shown on the setup page. Keep only one copy enabled. Use Check again after making changes.
+5. If Chrome was not found, open the setup URL manually while CloudBridge is running. Start Menu → Setup Browser Extensions also includes help for other browsers.
 
-Windows may show an unknown publisher warning. Check the file against [SHA256SUMS.txt](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.9.2/SHA256SUMS.txt). The [stable release](https://github.com/avinashdet-debug/cloudbridge/releases/latest) remains available separately.
-
-1. Download and run **[CloudBridge-Setup-v0.9.2.exe](https://github.com/avinashdet-debug/cloudbridge/releases/download/v0.9.2/CloudBridge-Setup-v0.9.2.exe)** from **[GitHub Releases](https://github.com/avinashdet-debug/cloudbridge/releases/tag/v0.9.2)**.
-2. Setup installs to `%LOCALAPPDATA%\Programs\CloudBridge` (no admin required), creates Desktop & Start Menu shortcuts, and enables silent Windows auto-startup.
-3. Uninstalling from Windows **Installed apps** cleanly stops the background engine and removes startup entries.
+This preview does not install a Chrome extension silently. The extension requests broad site and download permissions. Review these before enabling it. To uninstall, use Windows Installed apps and remove the unpacked extension from Chrome separately.
 
 ### Option 2 — Build From Source
 Requires Rust (`stable`). On Windows GNU toolchain, install WinLibs MinGW-w64 (`winget install BrechtSanders.WinLibs.POSIX.UCRT`).
@@ -133,7 +128,7 @@ Double-click **`Start-CloudBridge-Hidden.vbs`** to launch silently (or run `targ
 
 ## CLI Reference (Optional)
 
-CloudBridge also ships a full CLI for automation, cloud workers, LAN sharing, and offline USB transfer:
+CloudBridge also ships a full CLI for automation, LAN sharing, and offline USB transfer:
 
 ```powershell
 cloudbridge init                                          # Create default config.toml
@@ -146,10 +141,15 @@ cloudbridge unpack <manifest.json> --out <dir>            # Offline verify & rea
 cloudbridge cache-index <dir>                             # Index local files for chunk deduplication
 cloudbridge cache-stats                                   # View local chunk store statistics
 cloudbridge serve-lan --bind 0.0.0.0:9090                 # Share cached chunks over local Wi-Fi/LAN
-cloudbridge cloud-submit <url> [--extract-subpath path/]  # Dispatch GitHub Actions cloud worker
-cloudbridge cloud-status                                  # Inspect cloud worker runs & releases
+cloudbridge cloud-status                                  # Inspect project checks & releases
 cloudbridge ui [--port 8787] [--no-open]                  # Start local desktop UI server
 ```
+
+### Recovery in 0.9.5
+
+HTTP range reuse requires a strong ETag or expected SHA-256. Without either, CloudBridge uses one stream and restarts from zero after an interruption. Supply a trusted publisher checksum whenever possible. A computed digest alone cannot confirm file identity.
+
+The app saves jobs.json and jobs.json.bak together. Check the dashboard for storage warnings. If a write fails, the app retries while running. Keep it open and check free space and permissions. If neither file can be read, changes remain temporary. Exit the app, preserve both files and restore a valid queue before restarting.
 
 ### Measuring direct downloads
 
@@ -184,3 +184,4 @@ Please ensure `cargo check --release` passes with zero warnings and keep changes
 ## License
 Released under the **[MIT License](LICENSE)** — Copyright © 2026 **Avinash V**.  
 All code, UI, and assets are original open-source work. CloudBridge is an independent project and is not affiliated with any commercial download manager vendor.
+

@@ -9,7 +9,7 @@ import tempfile
 import threading
 
 ROOT = Path(__file__).resolve().parents[1]
-EXE = ROOT / "target/release" / ("cloudbridge.exe" if sys.platform == "win32" else "cloudbridge")
+EXE = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "target/release" / ("cloudbridge.exe" if sys.platform == "win32" else "cloudbridge")
 DATA = bytes(range(251)) * 9000
 
 

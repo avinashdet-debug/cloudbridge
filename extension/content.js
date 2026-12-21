@@ -1,4 +1,11 @@
 (() => {
+  if (location.href === "http://127.0.0.1:8787/chrome-setup" && window === window.top) {
+    chrome.runtime.sendMessage({type: "CLOUDBRIDGE_SETUP"}, reply => {
+      if (chrome.runtime.lastError || !reply) return;
+      document.dispatchEvent(new CustomEvent("cloudbridge-ready", {detail: JSON.stringify(reply)}));
+    });
+    return;
+  }
   if (window.__cloudbridgeVideoOverlayLoaded) return;
   window.__cloudbridgeVideoOverlayLoaded = true;
 

@@ -182,6 +182,7 @@ pub struct DownloadOptions {
     pub job_limiter: Option<Arc<SpeedLimiter>>,
     pub auto_rename_on_conflict: bool,
     pub initial_threads_hint: Option<usize>,
+    pub auto_mirrors: bool,
     pub tail_hedging: bool,
 }
 
@@ -201,6 +202,7 @@ impl Default for DownloadOptions {
             job_limiter: None,
             auto_rename_on_conflict: false,
             initial_threads_hint: None,
+            auto_mirrors: true,
             tail_hedging: true,
         }
     }
@@ -236,6 +238,8 @@ struct PersistedSlice {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct RangeState {
+    #[serde(default)]
+    expected_sha256: Option<String>,
     #[serde(default)]
     etag: Option<String>,
     url: String,
@@ -360,6 +364,7 @@ pub struct ProgressHandle {
     pub done_bytes: Arc<AtomicU64>,
     pub chunks_done: Arc<AtomicUsize>,
     pub chunks_total: Arc<AtomicUsize>,
+    pub multi_source: Arc<AtomicBool>,
     pub active_threads_target: Arc<AtomicUsize>,
     paused: Arc<AtomicBool>,
     cancelled: Arc<AtomicBool>,
@@ -384,6 +389,7 @@ impl ProgressHandle {
             done_bytes: Arc::new(AtomicU64::new(0)),
             chunks_done: Arc::new(AtomicUsize::new(0)),
             chunks_total: Arc::new(AtomicUsize::new(0)),
+            multi_source: Arc::new(AtomicBool::new(false)),
             active_threads_target: Arc::new(AtomicUsize::new(4)),
             control: Arc::new(tokio::sync::Notify::new()),
             paused: Arc::new(AtomicBool::new(false)),
@@ -523,6 +529,7 @@ pub fn build_http_client_with_proxy(proxy_url: Option<&str>) -> Result<Client> {
 
 #[derive(Debug)]
 struct ProbeInfo {
+    hints: crate::mirrors::Hints,
     total_size: Option<u64>,
     accept_ranges: bool,
     suggested_name: Option<String>,
@@ -531,16 +538,11 @@ struct ProbeInfo {
 }
 
 fn clean_strong_etag(raw: &str) -> Option<String> {
-    let t = raw.trim();
-    if t.is_empty() || t.starts_with("W/") || t.starts_with("w/") {
-        return None;
-    }
-    let unq = t.trim_matches('"').trim();
-    if unq.is_empty() {
-        None
-    } else {
-        Some(unq.to_string())
-    }
+    // Preserve the opaque tag exactly. Weak, unquoted and malformed values
+    // cannot identify a representation for an If-Match range request.
+    let tag = raw.trim().strip_prefix('"')?.strip_suffix('"')?;
+    (!tag.is_empty() && tag.bytes().all(|b| b == 0x21 || (0x23..=0x7e).contains(&b)))
+        .then(|| tag.to_owned())
 }
 
 // An ETag belongs to one resource. Never send the primary validator to a mirror.
@@ -555,7 +557,7 @@ fn download_request(req: RequestBuilder, etag: Option<&str>) -> RequestBuilder {
 fn check_version(response: &reqwest::Response, expected: Option<&str>) -> Result<()> {
     if let Some(expected) = expected {
         let changed = response.status().is_success()
-            && response.headers().get(reqwest::header::ETAG).is_some_and(|value| {
+            && response.headers().get(reqwest::header::ETAG).is_none_or(|value| {
                 value.to_str().ok().and_then(clean_strong_etag).as_deref() != Some(expected)
             });
         anyhow::ensure!(
@@ -580,7 +582,7 @@ pub async fn probe_remote(
         url: url.to_string(),
         file_name,
         total_size: info.total_size,
-        accept_ranges: info.accept_ranges,
+        accept_ranges: info.accept_ranges && (info.etag.is_some() || info.hints.digest.is_some()),
         category,
         content_type: info.content_type,
         etag: info.etag,
@@ -589,6 +591,7 @@ pub async fn probe_remote(
 
 async fn probe_url(client: &Client, url: &str, headers: &RequestHeaders) -> Result<ProbeInfo> {
     let mut info = ProbeInfo {
+        hints: Default::default(),
         total_size: None,
         accept_ranges: false,
         suggested_name: extract_name_from_url(url),
@@ -599,6 +602,7 @@ async fn probe_url(client: &Client, url: &str, headers: &RequestHeaders) -> Resu
     let head_req = headers.apply(client.head(url).header(reqwest::header::ACCEPT_ENCODING, "identity").timeout(Duration::from_secs(10)));
     if let Ok(resp) = head_req.send().await {
         if resp.status().is_success() {
+            info.hints = crate::mirrors::parse(resp.url(), resp.headers());
             if let Some(et) = resp
                 .headers()
                 .get(reqwest::header::ETAG)
@@ -663,6 +667,10 @@ async fn probe_url(client: &Client, url: &str, headers: &RequestHeaders) -> Resu
             }
             if resp.status() == reqwest::StatusCode::PARTIAL_CONTENT {
                 if let Some((0, 0, total)) = response_range(&resp) {
+                    if info.hints.urls.is_empty() {
+                        let hints = crate::mirrors::parse(resp.url(), resp.headers());
+                        if !hints.urls.is_empty() { info.hints = hints; }
+                    }
                     info.accept_ranges = true;
                     info.total_size = Some(total);
                     if let Some(tag) = resp.headers().get(reqwest::header::ETAG)
@@ -748,8 +756,9 @@ fn write_all_at(file: &File, mut buf: &[u8], mut offset: u64) -> std::io::Result
     Ok(())
 }
 
-fn save_range_state(state_path: &Path, url: &str, etag: &Option<String>, total_size: u64, slices: &[Arc<ActiveSlice>]) -> Result<()> {
+fn save_range_state(state_path: &Path, url: &str, etag: &Option<String>, total_size: u64, expected_sha256: &Option<String>, slices: &[Arc<ActiveSlice>]) -> Result<()> {
     let persisted = RangeState {
+        expected_sha256: expected_sha256.clone(),
         etag: etag.clone(),
         url: url.to_string(),
         total_size,
@@ -830,6 +839,52 @@ fn finish_download(
     Ok(result)
 }
 
+// Per-download estimates, never shared across URLs or persisted.
+#[derive(Default)]
+struct SourceLoad {
+    active: usize,
+    rate: u64,
+}
+
+type Pool = Arc<std::sync::Mutex<Vec<SourceLoad>>>;
+struct Reservation(Pool, usize);
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.0.lock().unwrap()[self.1].active -= 1;
+    }
+}
+impl Reservation {
+    fn acquire(pool: &Pool, errors: &[AtomicUsize], avoid: Option<usize>) -> Self {
+        let mut loads = pool.lock().unwrap();
+        let i = (0..loads.len())
+            .filter(|&i| loads.len() == 1 || Some(i) != avoid)
+            .max_by_key(|&i| {
+                let load = &loads[i];
+                let score = if load.rate == 0 && load.active == 0 {
+                    u64::MAX
+                } else {
+                    load.rate.max(1_024) / (1 + load.active as u64)
+                };
+                (std::cmp::Reverse(errors[i].load(Ordering::Relaxed)), score,
+                 std::cmp::Reverse(load.active), std::cmp::Reverse(i))
+            }).unwrap();
+        loads[i].active += 1;
+        Self(pool.clone(), i)
+    }
+    // Start small, then aim for roughly one second of useful work per range.
+    fn range_size(&self) -> u64 {
+        let rate = self.0.lock().unwrap()[self.1].rate;
+        rate.clamp(512 * 1024, 16 * 1024 * 1024)
+    }
+    fn record(&self, bytes: u64, elapsed: Duration) {
+        if bytes < 65536 { return; }
+        let sample = (bytes as f64 / elapsed.as_secs_f64().max(0.001)) as u64;
+        let mut loads = self.0.lock().unwrap();
+        let rate = &mut loads[self.1].rate;
+        *rate = if *rate == 0 { sample } else { (*rate * 3 + sample) / 4 };
+    }
+}
+
 /// Turbo multi-segment download engine with:
 /// - Adaptive auto-concurrency (4 -> 8 -> 16 -> 24 -> 32 while throughput improves)
 /// - Multi-mirror racing (primary URL + mirrors)
@@ -859,8 +914,17 @@ pub async fn download_direct(
         result = probe_url(client, url, &opts.headers) => result?,
     };
 
+    let eligible = opts.concurrency > 1 && probe.accept_ranges
+        && probe.total_size.is_some_and(|n| n >= MIN_PARALLEL_FILE_BYTES);
+    let automatic = eligible && opts.auto_mirrors && !probe.hints.urls.is_empty()
+        && (url.starts_with("https://") || url.starts_with("http://127."));
+    let expected_sha256 = opts.expected_sha256.as_deref().map(|v| v.trim().to_ascii_lowercase())
+        .or_else(|| probe.hints.digest.clone());
+    // Never assemble bytes from separate requests without an identity check.
+    let can_resume = probe.accept_ranges && (expected_sha256.is_some() || probe.etag.is_some());
     let mut sources = vec![url.to_string()];
-    for m in &opts.mirrors {
+    // Mixed-source bytes require an independent final integrity check.
+    for m in opts.mirrors.iter().filter(|_| eligible && expected_sha256.is_some()).take(32) {
         let trimmed = m.trim();
         if (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
             && !sources.iter().any(|s| s == trimmed)
@@ -868,6 +932,23 @@ pub async fn download_direct(
             sources.push(trimmed.to_string());
         }
     }
+    let manual_count = sources.len();
+    let mut mirror_client = client.clone();
+    if automatic && expected_sha256.is_some() && (probe.hints.digest.is_none() || probe.hints.digest == expected_sha256) {
+        if let Ok(safe_client) = crate::mirrors::client() {
+            mirror_client = safe_client;
+            for candidate in &probe.hints.urls {
+                if !sources.contains(candidate) && sources.len() < 33 {
+                    sources.push(candidate.clone());
+                }
+            }
+        }
+    }
+    let discovered = sources.len() - manual_count;
+    let used_sources = Arc::new(AtomicU64::new(0));
+    let pool: Pool = Arc::new(std::sync::Mutex::new(
+        (0..sources.len()).map(|_| SourceLoad::default()).collect()
+    ));
     let sources = Arc::new(sources);
     let mirror_errors: Arc<Vec<AtomicUsize>> = Arc::new(
         (0..sources.len()).map(|_| AtomicUsize::new(0)).collect(),
@@ -883,9 +964,9 @@ pub async fn download_direct(
     let previous = std::fs::read(out_dir.join(format!("{raw_file_name}.cbstate.json")))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<RangeState>(&bytes).ok());
-    let resuming_same = out_dir.join(format!("{raw_file_name}.part")).is_file()
+    let resuming_same = can_resume && out_dir.join(format!("{raw_file_name}.part")).is_file()
         && previous.as_ref().is_some_and(|st| {
-            st.url == url && st.etag == probe.etag && st.total_size == probe.total_size.unwrap_or(0)
+            st.url == url && st.expected_sha256 == expected_sha256 && st.etag == probe.etag && st.total_size == probe.total_size.unwrap_or(0)
         });
     let file_name = if opts.auto_rename_on_conflict && (!resuming_same || out_dir.join(&raw_file_name).exists()) {
         crate::sysinfo::resolve_unique_filename(out_dir, &raw_file_name)
@@ -904,7 +985,7 @@ pub async fn download_direct(
     let state_path = out_dir.join(format!("{}.cbstate.json", file_name));
 
     let max_concurrency = opts.concurrency.clamp(1, 32);
-    let initial_target = if let Some(hint) = opts.initial_threads_hint {
+    let mut initial_target = if let Some(hint) = opts.initial_threads_hint {
         hint.clamp(1, max_concurrency)
     } else if opts.auto_tune && max_concurrency > 4 {
         4
@@ -912,6 +993,9 @@ pub async fn download_direct(
         max_concurrency
     };
 
+    if sources.len() > 1 {
+        initial_target = initial_target.max(sources.len().min(8).min(max_concurrency));
+    }
     if let Some(ref p) = progress {
         if let Ok(mut n) = p.file_name.write() {
             *n = file_name.clone();
@@ -919,7 +1003,8 @@ pub async fn download_direct(
         if let Ok(mut sp) = p.save_path.write() {
             *sp = final_path.display().to_string();
         }
-        p.resumable.store(probe.accept_ranges, Ordering::Relaxed);
+        p.multi_source.store(sources.len() > 1, Ordering::Relaxed);
+        p.resumable.store(can_resume, Ordering::Relaxed);
         p.active_threads_target
             .store(initial_target, Ordering::Relaxed);
         if opts.auto_tune {
@@ -932,7 +1017,7 @@ pub async fn download_direct(
         }
     }
 
-    let use_parallel = probe.accept_ranges
+    let use_parallel = can_resume
         && probe
             .total_size
             .map(|s| s >= MIN_PARALLEL_FILE_BYTES)
@@ -980,7 +1065,7 @@ pub async fn download_direct(
 
         // Persist the new layout before any worker can write. In particular,
         // a crash must not leave a previous single-stream checkpoint in use.
-        save_range_state(&state_path, url, &probe.etag, total_size, &slices_vec)?;
+        save_range_state(&state_path, url, &probe.etag, total_size, &expected_sha256, &slices_vec)?;
         let initial_done_slices = slices_vec.iter().filter(|s| s.is_done()).count();
         let initial_bytes: u64 = slices_vec.iter().map(|s| s.completed_bytes()).sum();
         if let Some(ref p) = progress {
@@ -1014,16 +1099,25 @@ pub async fn download_direct(
         let bg_state_path = state_path.clone();
         let bg_url = url.to_string();
         let bg_etag = probe.etag.clone();
+        let bg_hash = expected_sha256.clone();
         let bg_prog = progress.clone();
         let bg_target = active_target.clone();
         let bg_note = final_tuning_note.clone();
         let bg_client = client.clone();
         let bg_sources = sources.clone();
+        let bg_mirror_client = mirror_client.clone();
+        let bg_used = used_sources.clone();
         let bg_mirror_errors = mirror_errors.clone();
         let bg_headers = req_headers.clone();
         let bg_file = file.clone();
         let tail_hedging = opts.tail_hedging;
         let bg_started = started;
+        let source_label = if sources.len() > 1 {
+            format!(" · {} sources · {} discovered", sources.len(), discovered)
+        } else { String::new() };
+        if let Some(ref p) = progress {
+            if !source_label.is_empty() { p.set_tuning_note(&format!("Parallel{}", source_label)); }
+        }
         let bg_handle = tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_millis(280));
             let mut last_flush = Instant::now();
@@ -1048,7 +1142,7 @@ pub async fn download_direct(
                 };
 
                 if last_flush.elapsed() >= Duration::from_millis(1200) {
-                    let _ = save_range_state(&bg_state_path, &bg_url, &bg_etag, total_size, &guard);
+                    let _ = save_range_state(&bg_state_path, &bg_url, &bg_etag, total_size, &bg_hash, &guard);
                     last_flush = Instant::now();
                 }
 
@@ -1093,8 +1187,10 @@ pub async fn download_direct(
                                     };
                                     let h_url = bg_sources[best_m].clone();
                                     let h_tag = if best_m == 0 { bg_etag.clone() } else { None };
-                                    let h_client = bg_client.clone();
-                                    let h_hdrs = bg_headers.clone();
+                                    let h_client = if best_m >= manual_count { bg_mirror_client.clone() } else { bg_client.clone() };
+                                    let h_used = bg_used.clone();
+                                    let source_label = source_label.clone();
+                                    let h_hdrs = if best_m == 0 { bg_headers.clone() } else { Arc::new(RequestHeaders::default()) };
                                     let h_file = bg_file.clone();
                                     let h_note = bg_note.clone();
                                     let h_prog = bg_prog.clone();
@@ -1130,6 +1226,7 @@ pub async fn download_direct(
                                             return;
                                         }
                                         if write_all_at(&h_file, &bytes[off..end_off], cur).is_ok() {
+                                            h_used.fetch_or(1u64 << best_m, Ordering::Relaxed);
                                             h_slice.cursor.store(cur + (end_off - off) as u64, Ordering::Release);
                                             if h_slice.is_done() {
                                                 h_slice.speed_bps.store(0, Ordering::Relaxed);
@@ -1139,7 +1236,7 @@ pub async fn download_direct(
                                                     *w = note.clone();
                                                 }
                                                 if let Some(ref p) = h_prog {
-                                                    p.set_tuning_note(&note);
+                                                    p.set_tuning_note(&format!("{note}{source_label}"));
                                                 }
                                             }
                                         }
@@ -1150,8 +1247,11 @@ pub async fn download_direct(
                     }
                 }
 
-                // Adaptive hill-climbing tuner every 1.8s
-                if auto_tune && !locked && last_tune.elapsed() >= Duration::from_millis(1800) {
+                // Start testing the next worker count early when enough bytes remain.
+                let warm = best_mbps == 0.0 && cur_bytes.saturating_sub(initial_bytes) >= 512 * 1024
+                    && total_size.saturating_sub(cur_bytes) >= 4 * 1024 * 1024;
+                let window = Duration::from_millis(if warm { 700 } else { 1800 });
+                if auto_tune && !locked && last_tune.elapsed() >= window {
                     let dt = last_tune.elapsed().as_secs_f64().max(0.1);
                     let delta = cur_bytes.saturating_sub(last_tune_bytes);
                     let cur_mbps = (delta as f64 * 8.0) / (dt * 1_000_000.0);
@@ -1188,7 +1288,7 @@ pub async fn download_direct(
                     }
                     if let Some(ref p) = bg_prog {
                         p.active_threads_target.store(bg_target.load(Ordering::Relaxed), Ordering::Relaxed);
-                        p.set_tuning_note(&note);
+                        p.set_tuning_note(&format!("{note}{source_label}"));
                     }
 
                     last_tune = Instant::now();
@@ -1206,6 +1306,9 @@ pub async fn download_direct(
             let client = client.clone();
             let sources = sources.clone();
             let mirror_errors = mirror_errors.clone();
+            let pool = pool.clone();
+            let worker_mirror_client = mirror_client.clone();
+            let worker_used = used_sources.clone();
             let file = file.clone();
             let shared_slices = shared_slices.clone();
             let progress = progress.clone();
@@ -1228,15 +1331,8 @@ pub async fn download_direct(
 
                     // Gate extra workers until adaptive auto-concurrency ramps them up.
                     if worker_idx >= active_target.load(Ordering::Relaxed) {
-                        let pending_left = {
-                            let guard = shared_slices.lock().await;
-                            guard.iter().any(|s| !s.is_done() && s.get_status() == "pending")
-                        };
-                        let active_left = {
-                            let guard = shared_slices.lock().await;
-                            guard.iter().any(|s| s.get_status() == "active")
-                        };
-                        if !pending_left && !active_left {
+                        let work_left = shared_slices.lock().await.iter().any(|s| !s.is_done());
+                        if !work_left {
                             break;
                         }
                         if !interruptible_sleep(Duration::from_millis(250), progress.as_ref()).await {
@@ -1302,7 +1398,7 @@ pub async fn download_direct(
                     };
 
                     let mut attempt = 0u32;
-                    let mut mirror_idx = (slice.id + worker_idx) % sources.len();
+                    let mut previous_source = None;
                     loop {
                         if let Some(ref p) = progress {
                             if p.is_cancelled() {
@@ -1324,31 +1420,19 @@ pub async fn download_direct(
                             break;
                         }
 
-                        // Pick healthiest mirror URL.
-                        let target_url = if sources.len() > 1 {
-                            let best_m = (0..sources.len())
-                                .min_by_key(|&i| mirror_errors[i].load(Ordering::Relaxed))
-                                .unwrap_or(0);
-                            if attempt == 0 {
-                                if mirror_errors[mirror_idx].load(Ordering::Relaxed)
-                                    <= mirror_errors[best_m].load(Ordering::Relaxed) + 1
-                                {
-                                    sources[mirror_idx].as_str()
-                                } else {
-                                    mirror_idx = best_m;
-                                    sources[best_m].as_str()
-                                }
-                            } else {
-                                mirror_idx = (mirror_idx + 1) % sources.len();
-                                sources[mirror_idx].as_str()
-                            }
-                        } else {
-                            sources[0].as_str()
-                        };
-
+                        let slot = Reservation::acquire(&pool, &mirror_errors, previous_source);
+                        let mirror_idx = slot.1;
+                        previous_source = Some(mirror_idx);
+                        // Rebalance long transfers without restarting completed bytes.
+                        let end_now = if sources.len() > 1 {
+                            end_now.min(start_cur.saturating_add(slot.range_size() - 1))
+                        } else { end_now };
+                        let started = Instant::now();
                         slice.set_status("active");
-                        let req = req_headers
-                            .apply(client.get(target_url).header(RANGE, format!("bytes={}-{}", start_cur, end_now)));
+                        let source_client = if mirror_idx >= manual_count { &worker_mirror_client } else { &client };
+                        let req = source_client.get(&sources[mirror_idx])
+                            .header(RANGE, format!("bytes={}-{}", start_cur, end_now));
+                        let req = if mirror_idx == 0 { req_headers.apply(req) } else { req };
                         let expected = if mirror_idx == 0 { primary_etag.as_deref() } else { None };
                         let response = download_request(req, expected).send().await;
                         if let Ok(resp) = &response {
@@ -1363,6 +1447,7 @@ pub async fn download_direct(
                                         && end_now.saturating_add(1) >= total_size) =>
                             {
                                 let mut stream = resp.bytes_stream();
+                                let mut reported = false;
                                 let mut win_start = Instant::now();
                                 let mut win_bytes = 0u64;
                                 let mut stream_err: Option<anyhow::Error> = None;
@@ -1389,7 +1474,8 @@ pub async fn download_direct(
                                                 if cur > cur_end {
                                                     None
                                                 } else {
-                                                    let allowed = (cur_end - cur + 1) as usize;
+                                                    if cur > end_now { break; }
+                                                    let allowed = (cur_end.min(end_now) - cur + 1) as usize;
                                                     let to_write = &chunk[..chunk.len().min(allowed)];
                                                     if let Err(io_err) = write_all_at(&file, to_write, cur) {
                                                         stream_err = Some(io_err.into());
@@ -1423,6 +1509,10 @@ pub async fn download_direct(
                                                 }
                                             }
 
+                                            if !reported && n > 0 {
+                                                worker_used.fetch_or(1u64 << mirror_idx, Ordering::Relaxed);
+                                                reported = true;
+                                            }
                                             win_bytes += n;
                                             let dt = win_start.elapsed().as_secs_f64();
                                             if dt >= 0.25 {
@@ -1432,7 +1522,7 @@ pub async fn download_direct(
                                                 win_start = Instant::now();
                                             }
 
-                                            if finished_slice {
+                                            if finished_slice || slice.cursor.load(Ordering::Acquire) > end_now {
                                                 break;
                                             }
                                         }
@@ -1443,6 +1533,15 @@ pub async fn download_direct(
                                     }
                                 }
 
+                                let cursor = slice.cursor.load(Ordering::Acquire);
+                                if cursor > end_now || slice.is_done() {
+                                    slot.record(cursor.saturating_sub(start_cur), started.elapsed());
+                                    if !slice.is_done() {
+                                        previous_source = None;
+                                        attempt = 0;
+                                        continue;
+                                    }
+                                }
                                 if slice.is_done() {
                                     slice.speed_bps.store(0, Ordering::Relaxed);
                                     slice.set_status("done");
@@ -1453,8 +1552,11 @@ pub async fn download_direct(
                                     anyhow::anyhow!("unexpected EOF before slice completed")
                                 });
                                 {
+                                    drop(slot);
                                     mirror_errors[mirror_idx].fetch_add(1, Ordering::Relaxed);
                                     attempt += 1;
+                                    // Switch once without sleeping while a healthy alternative is available.
+                                    if attempt == 1 && sources.len() > 1 && (max_retries > 0 || mirror_idx >= manual_count) { continue; }
                                     slice.retries.store(attempt as usize, Ordering::Relaxed);
                                     slice.speed_bps.store(0, Ordering::Relaxed);
                                     slice.set_status("retry");
@@ -1481,8 +1583,11 @@ pub async fn download_direct(
                                 }
                             }
                             Ok(resp) => {
+                                drop(slot);
                                 mirror_errors[mirror_idx].fetch_add(1, Ordering::Relaxed);
                                 attempt += 1;
+                                // Switch once without sleeping while a healthy alternative is available.
+                                if attempt == 1 && sources.len() > 1 && (max_retries > 0 || mirror_idx >= manual_count) { continue; }
                                 slice.retries.store(attempt as usize, Ordering::Relaxed);
                                 slice.speed_bps.store(0, Ordering::Relaxed);
                                 slice.set_status("retry");
@@ -1508,8 +1613,11 @@ pub async fn download_direct(
                                 }
                             }
                             Err(e) => {
+                                drop(slot);
                                 mirror_errors[mirror_idx].fetch_add(1, Ordering::Relaxed);
                                 attempt += 1;
+                                // Switch once without sleeping while a healthy alternative is available.
+                                if attempt == 1 && sources.len() > 1 && (max_retries > 0 || mirror_idx >= manual_count) { continue; }
                                 slice.retries.store(attempt as usize, Ordering::Relaxed);
                                 slice.speed_bps.store(0, Ordering::Relaxed);
                                 slice.set_status("retry");
@@ -1600,11 +1708,11 @@ pub async fn download_direct(
             anyhow::bail!("{}", CANCELLED_SENTINEL);
         }
         if paused_hit {
-            save_range_state(&state_path, url, &probe.etag, total_size, &final_slices)?;
+            save_range_state(&state_path, url, &probe.etag, total_size, &expected_sha256, &final_slices)?;
             anyhow::bail!("{}", PAUSED_SENTINEL);
         }
         if let Some(err) = first_err {
-            save_range_state(&state_path, url, &probe.etag, total_size, &final_slices)?;
+            save_range_state(&state_path, url, &probe.etag, total_size, &expected_sha256, &final_slices)?;
             return Err(err);
         }
 
@@ -1615,16 +1723,20 @@ pub async fn download_direct(
 
         let _ = std::fs::remove_file(&state_path);
         let (sha256, hash_status) = finish_download(
-            &part_path, &final_path, total_size, opts.expected_sha256.as_deref(),
+            &part_path, &final_path, total_size, expected_sha256.as_deref(),
         )?;
         let elapsed = started.elapsed().as_secs_f64().max(0.001);
         let fetched_bytes = final_done_bytes.saturating_sub(initial_bytes);
         let mbps = (fetched_bytes as f64 * 8.0) / (elapsed * 1_000_000.0);
-        let tuning_note = final_tuning_note
+        let mut tuning_note = final_tuning_note
             .read()
             .map(|s| s.clone())
             .unwrap_or_default();
 
+        if sources.len() > 1 {
+            tuning_note.push_str(&format!(" · {} of {} sources used · {} discovered",
+                used_sources.load(Ordering::Relaxed).count_ones(), sources.len(), discovered));
+        }
         return Ok(DownloadReport {
             output_path: final_path.display().to_string(),
             file_name,
@@ -1649,7 +1761,7 @@ pub async fn download_direct(
         .map(|m| m.len())
         .unwrap_or(0);
     // Only a matching single-stream checkpoint describes a contiguous prefix.
-    if !resuming_same || file_name != raw_file_name || !probe.accept_ranges
+    if !resuming_same || file_name != raw_file_name || !can_resume
         || previous.is_none_or(|st| !st.slices.is_empty())
         || probe.total_size.is_some_and(|size| existing_len >= size)
     {
@@ -1659,6 +1771,7 @@ pub async fn download_direct(
         File::create(&part_path)?;
     }
     let checkpoint = RangeState {
+        expected_sha256: expected_sha256.clone(),
         url: url.to_owned(),
         total_size: probe.total_size.unwrap_or(0),
         etag: probe.etag.clone(),
@@ -1675,10 +1788,10 @@ pub async fn download_direct(
         p.done_bytes.store(existing_len, Ordering::Relaxed);
         p.chunks_total.store(1, Ordering::Relaxed);
         p.chunks_done.store(0, Ordering::Relaxed);
-        p.set_tuning_note(if probe.accept_ranges {
+        p.set_tuning_note(if can_resume {
             "Single stream (resumable)"
         } else {
-            "Single stream (server does not advertise ranges)"
+            "Single stream (restarts on interruption)"
         });
         if let Ok(mut segs) = p.segments.write() {
             *segs = vec![SegmentSnapshot {
@@ -1708,9 +1821,16 @@ pub async fn download_direct(
             }
         }
 
+        if !can_resume && existing_len != 0 {
+            existing_len = 0;
+            if let Some(ref p) = progress {
+                p.done_bytes.store(0, Ordering::Relaxed);
+                p.set_segment_status(0, "retry", Some(0), Some(attempt));
+            }
+        }
         let target_url = &sources[(attempt as usize) % sources.len()];
         let mut req = opts.headers.apply(client.get(target_url));
-        if existing_len > 0 && probe.accept_ranges {
+        if existing_len > 0 && can_resume {
             req = req.header(RANGE, format!("bytes={}-", existing_len));
         }
         let expected = if target_url == url { probe.etag.as_deref() } else { None };
@@ -1730,11 +1850,12 @@ pub async fn download_direct(
         }
         match response {
             Ok(resp) if matches!(resp.status(), reqwest::StatusCode::OK | reqwest::StatusCode::PARTIAL_CONTENT) => {
-                let append = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
-                if append {
+                let partial = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+                let append = partial && can_resume && existing_len > 0;
+                if partial {
                     let (start, end, size) = response_range(&resp)
                         .context("Missing or invalid Content-Range")?;
-                    anyhow::ensure!(start == existing_len && end + 1 == size
+                    anyhow::ensure!(start == existing_len && end.checked_add(1) == Some(size)
                         && (total_guess == 0 || size == total_guess),
                         "Response does not match requested download range");
                     total_guess = size;
@@ -1888,7 +2009,7 @@ pub async fn download_direct(
     }
 
     let (sha256, hash_status) = finish_download(
-        &part_path, &final_path, existing_len, opts.expected_sha256.as_deref(),
+        &part_path, &final_path, existing_len, expected_sha256.as_deref(),
     )?;
     let _ = std::fs::remove_file(&state_path);
     let elapsed = started.elapsed().as_secs_f64().max(0.001);
@@ -2213,7 +2334,7 @@ pub async fn pull_manifest(
 
 pub fn summarize_report(report: &DownloadReport) -> String {
     format!(
-        "Saved {} ({}) | fetched {} in {:.2}s ({:.2} Mbps) | hash: {} | chunks: {} cache, {} LAN, {} cloud",
+        "Saved {} ({}) | fetched {} in {:.2}s ({:.2} Mbps) | hash: {} | chunks: {} cache, {} LAN, {} cloud | {}",
         report.output_path,
         format_bytes(report.total_bytes),
         format_bytes(report.downloaded_bytes),
@@ -2222,7 +2343,8 @@ pub fn summarize_report(report: &DownloadReport) -> String {
         report.hash_status,
         report.chunks_from_cache,
         report.chunks_from_lan,
-        report.chunks_from_cloud
+        report.chunks_from_cloud,
+        report.tuning_note
     )
 }
 
@@ -2237,6 +2359,14 @@ mod tests {
         routing::get,
         Router,
     };
+
+    #[test]
+    fn only_strong_opaque_tags_can_authorize_resume() {
+        assert_eq!(clean_strong_etag("\"v1\"").as_deref(), Some("v1"));
+        for invalid in ["v1", "W/\"version\"", "\"a b\"", "\"a\"b\"", "\"\"", ""] {
+            assert_eq!(clean_strong_etag(invalid), None);
+        }
+    }
 
     #[test]
     fn content_disposition_and_url_filename_parsing() {
@@ -2265,6 +2395,7 @@ mod tests {
             assert_eq!(parse_byte_range(invalid), None);
         }
         let mut state = RangeState {
+            expected_sha256: None,
             url: String::new(), etag: None, total_size: 10,
             slices: vec![
                 PersistedSlice { id: 1, start: 5, end: 9, cursor: 7 },
@@ -2318,7 +2449,7 @@ mod tests {
             for cancel in [false, true] {
                 let directory = root.join(format!("{concurrency}-{cancel}"));
                 let progress = ProgressHandle::new();
-                let options = DownloadOptions { concurrency, ..Default::default() };
+                let options = DownloadOptions { concurrency, expected_sha256: Some("0".repeat(64)), ..Default::default() };
                 let transfer = download_direct(&client, &url, &directory, &options, Some(progress.clone()));
                 tokio::pin!(transfer);
                 tokio::select! {
@@ -2345,6 +2476,21 @@ mod tests {
         }
         server.abort();
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn speed_and_load_guide_selection() {
+        let pool: Pool = Arc::new(std::sync::Mutex::new(vec![SourceLoad::default(), SourceLoad::default()]));
+        let errors = [AtomicUsize::new(0), AtomicUsize::new(0)];
+        let a = Reservation::acquire(&pool, &errors, None);
+        let b = Reservation::acquire(&pool, &errors, None);
+        assert_eq!((a.1, b.1), (0, 1));
+        a.record(100000, Duration::from_secs(1));
+        b.record(500000, Duration::from_secs(1));
+        drop((a,b));
+        assert_eq!(Reservation::acquire(&pool, &errors, None).1, 1);
+        errors[1].store(1, Ordering::Relaxed);
+        assert_eq!(Reservation::acquire(&pool, &errors, None).1, 0);
     }
 
     #[tokio::test]
@@ -2460,6 +2606,7 @@ mod tests {
             auto_tune: false,
             max_retries: 0,
             retry_backoff_secs: 1,
+            expected_sha256: Some(expected_sha.clone()),
             output_name: Some("bad200.bin".to_string()),
             ..Default::default()
         };
@@ -2470,3 +2617,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(&out_dir);
     }
 }
+

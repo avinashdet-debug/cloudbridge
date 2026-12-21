@@ -96,8 +96,13 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("cb");
     let unique = uuid::Uuid::new_v4().simple().to_string();
     let tmp = path.with_extension(format!("{}.{}.tmp", ext, &unique[..8]));
-    std::fs::write(&tmp, bytes)
-        .with_context(|| format!("failed writing temp file {}", tmp.display()))?;
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    let result = std::io::Write::write_all(&mut file, bytes).and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(err) = result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err).with_context(|| format!("failed writing temp file {}", tmp.display()));
+    }
     // On Windows std::fs::rename uses MOVEFILE_REPLACE_EXISTING (atomic replace).
     let mut last_err = None;
     for attempt in 0..4 {

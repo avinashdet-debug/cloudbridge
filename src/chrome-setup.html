@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Connect Chrome · CloudBridge</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#080f1d;color:#edf4ff;font:16px/1.55 "Segoe UI",sans-serif}main{width:min(640px,92%);margin:8vh auto}header{font-weight:700;color:#63ccff;letter-spacing:.04em}h1{font-size:clamp(28px,5vw,38px);letter-spacing:-.04em;margin:16px 0}section{border:1px solid #2a3a50;background:#101c30;border-radius:16px;padding:20px 24px;margin:18px 0}p,li{color:#bfd0e4}li{margin-bottom:12px}ol{padding-left:20px}h2{font-size:19px;margin:0}button,a{background:#59caff;color:#07162a;border:0;border-radius:9px;padding:10px 16px;font:600 15px "Segoe UI";text-decoration:none;cursor:pointer;display:inline-block;margin:4px}code{overflow-wrap:anywhere;color:#fff}#folder{display:block;padding:12px;background:#081225;border-radius:8px;margin:10px 0}#connection[data-ok=true]{color:#50e1af}#connection{color:#ffd28b}small{color:#aabbd4}button:disabled{opacity:.5}a{color:#9ddfff;background:transparent}
+</style>
+<main><header>↓ &nbsp; CloudBridge</header><h1>Connect Chrome to CloudBridge</h1>
+<section aria-live="polite"><h2 id="connection">Checking this Chrome profile…</h2><p id="detail">Waiting for the extension and desktop app.</p><button onclick="location.reload()">Check again</button><a href="/">Open dashboard →</a></section>
+<section id="guide" hidden><h2>Enable the Chrome extension</h2>
+<ol><li>Open <code>chrome://extensions</code> in another tab. If CloudBridge Downloader is listed, enable it or click Reload after an upgrade. Avoid enabling duplicate copies.</li>
+<li>For a new local installation, turn on <b>Developer mode</b>, choose <b>Load unpacked</b> and select this folder.
+<code id="folder">Checking folder…</code><button id="copy" disabled>Copy folder path</button></li>
+<li>Return here and click <b>Check again</b>. If you still see this guide, check site access for <code>127.0.0.1</code> and confirm you loaded the current extension folder.</li></ol>
+<small>Only load a copy you trust. This extension can read site data and manage downloads. Chrome requires your approval.</small></section>
+</main>
+<script>
+const el=id=>document.getElementById(id);
+let reported=false, connected=false;
+function show(title,detail,ok=false){
+  el('connection').textContent=title;
+  el('connection').dataset.ok=String(ok);
+  el('detail').textContent=detail;
+  el('guide').hidden=ok;
+}
+document.addEventListener('cloudbridge-ready',e=>{
+  let data;
+  try{data=JSON.parse(e.detail)}catch{return}
+  if(!data || typeof data.version!=='string' || connected)return;
+  reported=true;
+  connected=data.online===true;
+  show(connected?'Chrome is connected':'Extension detected · desktop app unavailable',
+    'Extension '+data.version+(connected?' · CloudBridge '+data.appVersion+' · Automatic capture '+(data.capture?'on':'off')+'. You can close this tab.':'. Start CloudBridge and check again.'),connected);
+});
+setTimeout(()=>{if(!reported)show('No extension response','This profile may have an older, disabled or missing extension. Check the steps below.')},3500);
+fetch('/api/status',{cache:'no-store'}).then(r=>r.json()).then(d=>{
+  if(!d.extension_dir)throw Error();
+  el('folder').textContent=d.extension_dir;
+  el('copy').disabled=false;
+}).catch(()=>el('folder').textContent='Open the extension folder inside your CloudBridge installation.');
+el('copy').onclick=async()=>{try{await navigator.clipboard.writeText(el('folder').textContent);el('copy').textContent='Copied'}catch{el('copy').textContent='Select the path above and press Ctrl+C'}};
+</script></html>

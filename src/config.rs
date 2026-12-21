@@ -30,6 +30,8 @@ pub struct AppConfig {
     pub auto_qos: bool,
     #[serde(default = "default_true")]
     pub tail_hedging: bool,
+    #[serde(default = "default_true")]
+    pub auto_mirrors: bool,
     #[serde(default)]
     pub clipboard_watch: bool,
     #[serde(default)]
@@ -181,6 +183,7 @@ impl Default for AppConfig {
             auto_extract: false,
             auto_qos: false,
             tail_hedging: true,
+            auto_mirrors: true,
             clipboard_watch: false,
             auto_remux_mp4: false,
             auto_scan_av: false,

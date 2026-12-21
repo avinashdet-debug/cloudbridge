@@ -10,13 +10,16 @@ cache_dir = "cache"
 # Number of parallel chunk/range connections
 concurrency = 16
 
+# Use publisher-provided HTTP mirror links with SHA-256 verification
+auto_mirrors = true
+
 # Max retries per chunk when temporary Wi-Fi drops
 max_retries = 20
 
 # Wait seconds before retrying after a dropped connection
 retry_backoff_secs = 2
 
-# Optional GitHub Actions free cloud worker settings
+# Optional read-only project workflow and release history
 [github]
 # e.g. "your-username/cloudbridge"
 repo = ""

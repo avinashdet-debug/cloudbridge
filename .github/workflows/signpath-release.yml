@@ -84,7 +84,7 @@ jobs:
           }
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (!(Test-Path $iscc)) { choco install innosetup --yes --no-progress }
-          & $iscc /Q "/DPayloadExe=$PWD\signed-payload\standard.exe" "/O$PWD\setup" installer\CloudBridge.iss
+          & $iscc /Q "/DPayloadExe=$PWD\signed-payload\torrent.exe" "/O$PWD\setup" installer\CloudBridge.iss
           if ($LASTEXITCODE) { throw 'Setup build failed' }
 
       - name: Upload installer for signing
@@ -106,10 +106,15 @@ jobs:
           wait-for-completion: true
           output-artifact-directory: signed-installer
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Verify installer and calculate final checksums
         run: |
           $installer = Get-Item signed-installer/CloudBridge-Setup-*.exe
           ./installer/Verify-Signature.ps1 -File $installer.FullName
+          python packaging/prepare_winget.py $installer.FullName winget-review
+          if ($LASTEXITCODE) { throw 'WinGet metadata generation failed' }
           Copy-Item $installer.FullName final
           $hashes = Get-ChildItem final -File | ForEach-Object {
             "$((Get-FileHash $_.FullName).Hash.ToLower())  $($_.Name)"
@@ -119,4 +124,10 @@ jobs:
         with:
           name: verified-windows-release
           path: final/*
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: winget-review
+          path: winget-review/*.yaml
           if-no-files-found: error

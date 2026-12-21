@@ -16,9 +16,13 @@ app to remove them from its history. Removing the extension does not remove
 downloaded files or the desktop app's history.
 
 Automatic capture and the media overlay can be disabled in the extension popup.
-Only use the separate cloud worker for public files. That feature sends the
-source URL to GitHub Actions and publishes a release bundle on the configured
-repository. Browser capture does not automatically submit cloud jobs.
+Queue records can also be retained in jobs.json.bak. A successful queue clear
+updates both copies. If a storage warning appears, check that the save finishes.
+Automatic mirror discovery may contact additional file hosts advertised by the
+source. They can see your IP address and requested mirror URL. CloudBridge
+omits the browser cookies and referring page on these mirror requests.
+Disable discovery in desktop Settings to use the original server only for
+automatically captured downloads.
 
 For support, use [CloudBridge issues](https://github.com/avinashdet-debug/cloudbridge/issues).
 Keep private links, account details and session information out of public reports.

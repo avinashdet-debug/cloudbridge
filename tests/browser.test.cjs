@@ -86,7 +86,7 @@ test("dashboard skips overlapping polls, recovers and announces first completion
 });
 
 test("embedded pages and browser scripts parse", () => {
-  for (const file of ["dashboard", "remote", "confirm"]) {
+  for (const file of ["dashboard", "remote", "confirm", "chrome-setup"]) {
     for (const [, code] of read("src/" + file + ".html").matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)) {
       new vm.Script(code);
     }

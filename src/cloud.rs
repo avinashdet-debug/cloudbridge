@@ -1,5 +1,5 @@
 use crate::config::{AppConfig, CloudEndpoint};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use futures_util::StreamExt;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -14,15 +14,6 @@ pub struct BenchResult {
     pub throughput_mbps: Option<f64>,
     pub bytes_read: u64,
     pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CloudJobRequest {
-    pub source_url: String,
-    pub output_name: Option<String>,
-    pub chunk_size_mb: u32,
-    pub zstd_level: i32,
-    pub extract_subpath: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,22 +51,27 @@ pub async fn bench_endpoints(client: &Client, endpoints: &[CloudEndpoint]) -> Ve
                 let dl_start = Instant::now();
                 let mut bytes_read = 0u64;
                 let cap = 2 * 1024 * 1024u64; // sample up to 2 MB so bench stays snappy
-                while let Some(Ok(chunk)) = stream.next().await {
+                let mut interrupted = false;
+                while let Some(item) = stream.next().await {
+                    let Ok(chunk) = item else { interrupted = true; break };
                     bytes_read += chunk.len() as u64;
                     if bytes_read >= cap || dl_start.elapsed() > Duration::from_secs(5) {
                         break;
                     }
                 }
-                let dl_secs = dl_start.elapsed().as_secs_f64().max(0.001);
+                let dl_secs = start.elapsed().as_secs_f64().max(0.001);
+                let usable = !interrupted && bytes_read >= 256 * 1024;
                 let mbps = (bytes_read as f64 * 8.0) / (dl_secs * 1_000_000.0);
                 results.push(BenchResult {
                     name: ep.name.clone(),
                     url: ep.url.clone(),
-                    ok: true,
+                    ok: usable,
                     ttfb_ms: Some(ttfb_ms),
-                    throughput_mbps: Some(mbps),
+                    throughput_mbps: usable.then_some(mbps),
                     bytes_read,
-                    error: None,
+                    error: if interrupted { Some("Transfer interrupted".into()) }
+                        else if !usable { Some(format!("Reachable in {ttfb_ms} ms · sample under 256 KiB")) }
+                        else { None },
                 });
             }
             Ok(resp) => results.push(BenchResult {
@@ -94,7 +90,7 @@ pub async fn bench_endpoints(client: &Client, endpoints: &[CloudEndpoint]) -> Ve
                 ttfb_ms: None,
                 throughput_mbps: None,
                 bytes_read: 0,
-                error: Some(e.to_string()),
+                error: Some(e.without_url().to_string()),
             }),
         }
     }
@@ -113,79 +109,6 @@ pub async fn bench_endpoints(client: &Client, endpoints: &[CloudEndpoint]) -> Ve
         (false, false) => std::cmp::Ordering::Equal,
     });
     results
-}
-
-/// Dispatches the free GitHub Actions `cloud-fetch.yml` workflow so a fast cloud runner
-/// downloads, filters, zstd-compresses, chunks, and publishes a release manifest while
-/// your PC can go offline.
-pub async fn submit_github_job(
-    client: &Client,
-    cfg: &AppConfig,
-    job: &CloudJobRequest,
-) -> Result<String> {
-    if cfg.github.repo.trim().is_empty() {
-        anyhow::bail!(
-            "github.repo is not set. Configure e.g. \"username/cloudbridge\" in config.toml"
-        );
-    }
-    let token = cfg.github_token().ok_or_else(|| {
-        anyhow::anyhow!("GITHUB_TOKEN env var (or github.token in config.toml) is required")
-    })?;
-
-    let api_url = format!(
-        "https://api.github.com/repos/{}/actions/workflows/{}/dispatches",
-        cfg.github.repo.trim(),
-        cfg.github.workflow.trim()
-    );
-
-    let mut inputs = serde_json::Map::new();
-    inputs.insert(
-        "source_url".to_string(),
-        serde_json::Value::String(job.source_url.clone()),
-    );
-    inputs.insert(
-        "output_name".to_string(),
-        serde_json::Value::String(job.output_name.clone().unwrap_or_default()),
-    );
-    inputs.insert(
-        "chunk_size_mb".to_string(),
-        serde_json::Value::String(job.chunk_size_mb.max(1).to_string()),
-    );
-    inputs.insert(
-        "zstd_level".to_string(),
-        serde_json::Value::String(job.zstd_level.clamp(1, 19).to_string()),
-    );
-    inputs.insert(
-        "extract_subpath".to_string(),
-        serde_json::Value::String(job.extract_subpath.clone().unwrap_or_default()),
-    );
-
-    let payload = serde_json::json!({
-        "ref": cfg.github.ref_name,
-        "inputs": inputs,
-    });
-
-    let resp = client
-        .post(&api_url)
-        .bearer_auth(token)
-        .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2022-11-28")
-        .json(&payload)
-        .send()
-        .await
-        .context("failed calling GitHub Actions dispatch API")?;
-
-    if resp.status().as_u16() == 204 || resp.status().is_success() {
-        Ok(format!(
-            "https://github.com/{}/actions/workflows/{}",
-            cfg.github.repo.trim(),
-            cfg.github.workflow.trim()
-        ))
-    } else {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        anyhow::bail!("GitHub API error HTTP {}: {}", status, body);
-    }
 }
 
 pub async fn list_github_runs(client: &Client, cfg: &AppConfig) -> Result<Vec<CloudRunInfo>> {
@@ -316,4 +239,30 @@ pub async fn list_github_releases(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod benchmark_tests {
+    use super::*;
+    use axum::{routing::get, Router};
+
+    #[tokio::test]
+    async fn ranks_only_sufficient_samples() {
+        let app = Router::new()
+            .route("/tiny", get(|| async { "small" }))
+            .route("/large", get(|| async { vec![42_u8; 300 * 1024] }));
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = socket.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let endpoints = ["tiny", "missing", "large"].map(|name| CloudEndpoint {
+            name: name.into(), url: format!("http://{address}/{name}"),
+        });
+        let client = Client::builder().no_proxy().build().unwrap();
+        let result = bench_endpoints(&client, &endpoints).await;
+        server.abort();
+        assert_eq!(result[0].name, "large");
+        assert!(result[0].ok && result[0].throughput_mbps.unwrap() > 0.0);
+        assert!(result[1..].iter().all(|r| !r.ok && r.throughput_mbps.is_none()));
+        assert_eq!(result.iter().find(|r| r.name == "tiny").unwrap().bytes_read, 5);
+    }
 }

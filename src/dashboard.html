@@ -501,6 +501,7 @@
 </aside>
 
 <main>
+  <div id="queueWarning" role="alert" hidden style="padding:10px 16px;color:#ffe1af;background:#432b14;line-height:1.45;flex-shrink:0"></div>
   <div class="toolbar">
     <form class="quick-bar" onsubmit="quickDownload(event)">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
@@ -556,7 +557,7 @@
       </div>
       <div class="kpi" style="cursor:pointer" onclick="openBenchModal()">
         <div>
-          <div class="kpi-label">Fastest Server</div>
+          <div class="kpi-label">Best test sample</div>
           <div class="kpi-val" style="font-size:16px" id="kpiBestServer">Click to test</div>
           <div class="kpi-sub" id="kpiBestSpeed">Benchmarks cloud &amp; CDN</div>
         </div>
@@ -694,11 +695,11 @@
         </div>
       </div>
       <div class="field">
-        <label for="mMirrors">Extra Mirror URLs (optional, one per line — multi-mirror racing)</label>
+        <label for="mMirrors">Adaptive mirrors · one URL per line for the same file</label>
         <textarea id="mMirrors" rows="2" style="width:100%;padding:8px 10px;border-radius:9px;border:1px solid var(--border);background:#080d18;color:var(--text);font:inherit;resize:vertical" placeholder="https://mirror.example.com/same-file.zip"></textarea>
       </div>
       <div class="field">
-        <label for="mSha256">Expected SHA-256 (optional — auto-verifies on finish)</label>
+        <label for="mSha256">SHA-256 · optional when the server supplies a checksum. Mirrors require verification.</label>
         <input id="mSha256" placeholder="64-character hex digest" />
       </div>
       <div style="display:flex;gap:16px;margin-top:10px;font-size:12px;color:var(--muted);flex-wrap:wrap">
@@ -782,23 +783,6 @@
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px">
         <button class="btn btn-primary" onclick="submitModalPull()">Pull &amp; Verify</button>
       </div>
-      <hr style="border:0;border-top:1px solid var(--border);margin:14px 0" />
-      <div style="font-size:12px;font-weight:600;margin-bottom:4px">Or Offload Download to Free GitHub Actions Cloud</div>
-      <div class="field">
-        <label for="mCloudUrl">Remote Source URL</label>
-        <input id="mCloudUrl" placeholder="https://example.com/big-dataset.tar.gz" />
-      </div>
-      <div class="row2">
-        <div class="field"><label for="mChunkMb">Chunk MB</label><input id="mChunkMb" type="number" min="1" max="100" value="16" /></div>
-        <div class="field"><label for="mZstd">Zstd Level (1–19)</label><input id="mZstd" type="number" min="1" max="19" value="6" /></div>
-      </div>
-      <div style="margin-top:12px;padding:9px 11px;border-radius:9px;background:rgba(52,211,153,0.08);border:1px solid rgba(52,211,153,0.22);font-size:11.5px;color:var(--muted)">
-        <strong style="color:var(--emerald)">Fastest Free Cloud Stack:</strong> Oracle Always Free (<strong>10 TB/mo</strong> egress) + Cloudflare R2 (<strong>$0 unlimited egress</strong>) + GitHub Actions. <em>Google Cloud e2-micro caps Premium egress at 1 GB/mo.</em>
-      </div>
-      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
-        <button class="btn" onclick="closeModal('addModal')">Close</button>
-        <button class="btn btn-primary" onclick="submitModalCloud()">Send to Cloud</button>
-      </div>
     </div>
   </div>
 </div>
@@ -840,7 +824,7 @@
 <div class="modal-bg" id="benchModal" onclick="bgClose(event,'benchModal')">
   <div class="modal">
     <div class="modal-head">
-      <h2>Fastest Free Cloud &amp; CDN Benchmark</h2>
+      <h2>Endpoint test · separate from download mirrors</h2>
       <button class="btn btn-icon" onclick="closeModal('benchModal')">✕</button>
     </div>
     <div id="benchBody" style="font-size:12.5px;color:var(--muted)">Click Run Speed Test to rank endpoints on your current Wi-Fi.</div>
@@ -921,6 +905,7 @@
     </div>
     <div style="display:flex;gap:16px;margin-top:12px;font-size:12.5px;color:var(--muted);flex-wrap:wrap">
       <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="sAutoConc" checked /> Adaptive Auto-Concurrency</label>
+      <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="sAutoMirrors" checked /> Discover verified mirrors automatically</label>
       <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="sTailHedging" checked /> Speculative Tail Hedging</label>
       <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="sAutoQos" /> Latency-Aware Auto-QoS</label>
       <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="sClipboardWatch" /> Clipboard URL Watcher</label>
@@ -942,9 +927,8 @@
       </div>
     </div>
     <hr style="border:0;border-top:1px solid var(--border);margin:14px 0" />
-    <div style="font-size:12.5px;font-weight:600;margin-bottom:2px">Free Cloud Backends (Optional)</div>
-    <div style="font-size:11px;color:var(--dim);margin-bottom:6px">Configure once to auto-benchmark &amp; pull from your free cloud accounts.</div>
-    <div class="field"><label for="sGhRepo">GitHub Actions Repo (e.g. username/cloudbridge)</label><input id="sGhRepo" placeholder="username/cloudbridge" /></div>
+    <div style="font-size:12.5px;font-weight:600;margin-bottom:2px">Project releases (optional)</div>
+    <div class="field"><label for="sGhRepo">GitHub project (e.g. username/cloudbridge)</label><input id="sGhRepo" placeholder="username/cloudbridge" /></div>
     <div class="row2">
       <div class="field"><label for="sR2Url">Cloudflare R2 Public URL</label><input id="sR2Url" placeholder="https://pub-xxx.r2.dev" /></div>
       <div class="field"><label for="sOracleUrl">Oracle Always Free Peer URL</label><input id="sOracleUrl" placeholder="https://your-vps:9090" /></div>
@@ -1250,6 +1234,11 @@ async function pollJobs() {
       jobsUnavailable = false;
       updateNetworkPill();
     }
+    const warning = document.getElementById('queueWarning');
+    if (warning) {
+      warning.textContent = d.queue_warning || '';
+      warning.hidden = !d.queue_warning;
+    }
     state.jobs = d.jobs;
     // Play subtle chime when a previously-running job newly completes.
     const nowDone = new Set(state.jobs.filter(j => j.status === 'completed').map(j => j.id));
@@ -1485,9 +1474,8 @@ function renderInspector() {
     : `${fmtBytes(job.done_bytes)} / ${fmtBytes(job.total_bytes)} · ${job.message}`;
   const tuneEl = document.getElementById('inspTune');
   if (tuneEl) {
-    const mirrorInfo = (job.mirrors && job.mirrors.length) ? ` · ${job.mirrors.length + 1} mirrors` : '';
     const note = (!job.resumable && (job.tuning_note || '').toLowerCase().includes('single stream')) ? '' : (job.tuning_note || '');
-    tuneEl.textContent = note + mirrorInfo;
+    tuneEl.textContent = note;
     tuneEl.style.display = tuneEl.textContent ? 'block' : 'none';
   }
   const hb = document.getElementById('inspHashBadge');
@@ -1683,6 +1671,7 @@ async function openSettingsModal() {
     document.getElementById('sRemoteUrl').textContent = s.remote_url || 'http://<your-pc-ip>:8788/remote';
     document.getElementById('sRemotePin').textContent = s.remote_pin || '(save to generate)';
     document.getElementById('sAutoConc').checked = !!s.auto_concurrency;
+    document.getElementById('sAutoMirrors').checked = s.auto_mirrors !== false;
     document.getElementById('sTailHedging').checked = s.tail_hedging !== false;
     document.getElementById('sAutoQos').checked = !!s.auto_qos;
     document.getElementById('sClipboardWatch').checked = !!s.clipboard_watch;
@@ -1714,6 +1703,7 @@ async function saveSettings() {
     av_scanner_path: document.getElementById('sAvPath').value.trim(),
     remote_enabled: document.getElementById('sRemoteEn').checked,
     auto_concurrency: document.getElementById('sAutoConc').checked,
+    auto_mirrors: document.getElementById('sAutoMirrors').checked,
     tail_hedging: document.getElementById('sTailHedging').checked,
     auto_qos: document.getElementById('sAutoQos').checked,
     clipboard_watch: document.getElementById('sClipboardWatch').checked,
@@ -1981,7 +1971,7 @@ async function refreshSelectedUrl() {
     body: JSON.stringify({ url: fresh.trim(), resume: true })
   });
   const d = await r.json();
-  if (d.ok) { toast('Link refreshed & resuming from saved byte!'); pollJobs(); }
+  if (d.ok) { toast('Link updated. Verified progress will be reused when possible.'); pollJobs(); }
   else toast(d.error || 'Invalid URL');
 }
 // Drag & drop URLs directly onto CloudBridge window
@@ -2011,20 +2001,6 @@ async function submitModalPull() {
   closeModal('addModal');
   if (d.ok) { state.selectedId = d.id; toast('Pulling verified chunks…'); pollJobs(); }
   else toast(d.error || 'Error');
-}
-
-async function submitModalCloud() {
-  const source_url = document.getElementById('mCloudUrl').value.trim();
-  const chunk_size_mb = parseInt(document.getElementById('mChunkMb').value || '16', 10);
-  const zstd_level = parseInt(document.getElementById('mZstd').value || '6', 10);
-  if (!source_url) return toast('Enter a source URL');
-  const r = await fetch('/api/cloud/submit', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ source_url, chunk_size_mb, zstd_level })
-  });
-  const d = await r.json();
-  if (d.ok) toast('Sent to free GitHub Actions cloud worker!');
-  else toast(d.error || 'Configure github.repo in config.toml first');
 }
 
 async function pauseJob(id) { await fetch(`/api/jobs/${id}/pause`, { method: 'POST' }); toast('Pausing…'); }
@@ -2168,11 +2144,13 @@ async function runBench() {
       <div style="padding:9px 0;border-bottom:1px solid var(--border)">
         <div style="display:flex;justify-content:space-between;align-items:center">
           <strong style="color:var(--text)">${esc(x.name)}</strong>
-          <span>${x.ok ? `<strong style="color:var(--emerald)">${x.throughput_mbps.toFixed(2)} Mbps</strong> · ${x.ttfb_ms} ms` : `<span style="color:var(--rose)">${esc(x.error || 'failed')}</span>`}</span>
+          <span>${x.ok ? `<strong style="color:var(--emerald)">${x.throughput_mbps.toFixed(2)} Mbps</strong> · ${x.ttfb_ms} ms` : `<span style="color:var(--muted)">${esc(x.error || 'failed')}</span>`}</span>
         </div>
         ${x.ok ? `<div class="bench-bar"><div style="width:${Math.min(100, (x.throughput_mbps / maxMbps) * 100).toFixed(1)}%"></div></div>` : ''}
       </div>
     `).join('');
+    document.getElementById('kpiBestServer').textContent = 'No valid sample';
+    document.getElementById('kpiBestSpeed').textContent = 'Try again later';
     const best = results.find(x => x.ok);
     if (best) {
       document.getElementById('kpiBestServer').textContent = best.name;

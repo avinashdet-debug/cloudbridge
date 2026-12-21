@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "CloudBridge Downloader",
-  "version": "0.9.2",
+  "version": "0.9.5",
   "description": "Send downloads and media links to CloudBridge on Windows, review file details, and track transfer progress.",
   "browser_specific_settings": {
     "gecko": {

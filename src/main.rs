@@ -9,10 +9,12 @@ mod hls;
 mod lan;
 mod manifest;
 mod metalink;
+mod mirrors;
 mod pack;
 mod postprocess;
 mod profiles;
 mod qos;
+mod queue;
 mod spider;
 mod sysinfo;
 mod torrent;
@@ -22,7 +24,7 @@ mod ui;
 use anyhow::Result;
 use cache::ChunkCache;
 use clap::{Parser, Subcommand};
-use cloud::{bench_endpoints, list_github_releases, list_github_runs, submit_github_job, CloudJobRequest};
+use cloud::{bench_endpoints, list_github_releases, list_github_runs};
 use config::{AppConfig, CloudEndpoint};
 use downloader::{build_http_client, download_direct, pull_manifest, summarize_report, DownloadOptions};
 use manifest::{format_bytes, ChunkManifest};
@@ -33,7 +35,7 @@ use std::path::PathBuf;
 #[command(
     name = "cloudbridge",
     version,
-    about = "CloudBridge — Open-source multi-segment download manager with adaptive auto-tuning, temporary Wi-Fi auto-resume, cloud workers, and browser extensions."
+    about = "CloudBridge — Open-source multi-segment download manager with adaptive auto-tuning, temporary Wi-Fi auto-resume, verified manifests, and browser extensions."
 )]
 struct Cli {
     /// Optional path to config.toml
@@ -64,6 +66,9 @@ enum Commands {
         /// Verify this SHA-256 before replacing the destination, even for large files.
         #[arg(long)]
         sha256: Option<String>,
+        /// Additional HTTP(S) source for this file. Repeat for multiple mirrors.
+        #[arg(long = "mirror", requires = "sha256")]
+        mirrors: Vec<String>,
     },
     /// Pull a cloud-prepared manifest.json (dedup cache -> optional LAN peer -> cloud)
     Pull {
@@ -77,19 +82,7 @@ enum Commands {
         #[arg(short, long)]
         concurrency: Option<usize>,
     },
-    /// Dispatch a download job to your free GitHub Actions cloud worker
-    CloudSubmit {
-        url: String,
-        #[arg(long)]
-        name: Option<String>,
-        #[arg(long, default_value_t = 16)]
-        chunk_mb: u32,
-        #[arg(long, default_value_t = 6)]
-        zstd_level: i32,
-        #[arg(long)]
-        extract_subpath: Option<String>,
-    },
-    /// Show recent free cloud worker runs and release manifest URLs
+    /// Show recent project workflow runs and release manifest URLs
     CloudStatus,
     /// Benchmark configured cloud/CDN/LAN endpoints to find the fastest server
     Bench {
@@ -178,6 +171,7 @@ async fn main() -> Result<()> {
             name,
             concurrency,
             sha256,
+            mirrors,
         } => {
             let client = build_http_client()?;
             let out_dir = out.unwrap_or_else(|| cfg.download_dir.clone());
@@ -188,7 +182,9 @@ async fn main() -> Result<()> {
                 retry_backoff_secs: cfg.retry_backoff_secs,
                 lan_peer_url: None,
                 output_name: name,
+                auto_mirrors: cfg.auto_mirrors && cfg.proxy_url.trim().is_empty(),
                 expected_sha256: sha256,
+                mirrors,
                 ..Default::default()
             };
             println!("Downloading {} -> {}", url, out_dir.display());
@@ -215,25 +211,6 @@ async fn main() -> Result<()> {
             println!("Pulling manifest {} -> {}", manifest, out_dir.display());
             let report = pull_manifest(&client, &manifest, &out_dir, &cache, &opts, None).await?;
             println!("{}", summarize_report(&report));
-        }
-        Commands::CloudSubmit {
-            url,
-            name,
-            chunk_mb,
-            zstd_level,
-            extract_subpath,
-        } => {
-            let client = build_http_client()?;
-            let job = CloudJobRequest {
-                source_url: url,
-                output_name: name,
-                chunk_size_mb: chunk_mb,
-                zstd_level,
-                extract_subpath,
-            };
-            let actions_url = submit_github_job(&client, &cfg, &job).await?;
-            println!("Dispatched free cloud worker job!");
-            println!("Track progress at: {}", actions_url);
         }
         Commands::CloudStatus => {
             let client = build_http_client()?;

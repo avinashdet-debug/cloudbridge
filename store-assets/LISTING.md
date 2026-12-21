@@ -1,4 +1,4 @@
-# Browser Store Publishing Guide (Auto-Prompt & Auto-Updates)
+# Browser Store Publishing Guide
 
 Prepare unpacked extensions for review. Each browser store requires a publisher account and review.
 The unsigned Firefox ZIP is for submission to Mozilla.
@@ -6,10 +6,10 @@ The unsigned Firefox ZIP is for submission to Mozilla.
 ## Packages to Upload
 Build both store packages with:
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File installer\Build-Extension-Packages.ps1
+ .\installer\Build-Extension-Packages.ps1
 ```
-- **Chrome Web Store** (one-time $5 developer fee) & **Microsoft Edge Add-ons** (free): `dist\cloudbridge-chromium-v0.9.2.zip`
-- **Firefox Add-ons / AMO** (free): `dist\cloudbridge-firefox-v0.9.2.zip`
+- **Chrome Web Store** & **Microsoft Edge Add-ons**: `dist\cloudbridge-chromium-v0.9.5.zip`
+- **Firefox Add-ons / AMO**: `dist\cloudbridge-firefox-v0.9.5.zip`
 
 ## Copy-Paste Listing Metadata
 - **Name:** `CloudBridge Downloader`
@@ -28,8 +28,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File installer\Build-Extension-Pa
 - `webRequest`: Read-only inspection of response headers (`Content-Type`, `Content-Length`, `Content-Disposition`) to detect downloadable files and non-DRM `.m3u8`/`.mpd` streams.
 - `<all_urls>`: Needed for content-script download button over direct/HLS/DASH `<video>` tags, `Alt`/`Shift` hold-key overrides, and `magnet:` click interception across user-visited websites (YouTube & DRM streaming services excluded).
 
-## Enabling Automatic Browser Prompts in Windows Installer
-After store approval:
-1. Copy the approved **Chrome Extension ID** into `#define ChromeStoreExtId "..."` in `installer/CloudBridge.iss`.
-2. Copy the approved **Edge Extension ID** into `#define EdgeStoreExtId "..."` in `installer/CloudBridge.iss`.
-3. Rebuild `CloudBridge-Setup-vX.Y.Z.exe` — Inno Setup automatically registers the official documented `HKCU\Software\...\Extensions\<id>` `update_url` keys.
+## Distribution checks
+
+These archives are for review. Confirm the published privacy link, permission disclosures and store approval before distributing. Test installation, updates, capture and removal in a clean browser profile. The current Windows setup checks the connection and provides manual loading instructions. Users must approve installation.

@@ -1,15 +1,11 @@
 #define MyAppName "CloudBridge"
-#define MyAppVersion "0.9.2"
+#define MyAppVersion "0.9.5"
 #define MyAppPublisher "Avinash V"
 #define MyAppURL "https://github.com/avinashdet-debug/cloudbridge"
 #define MyAppExeName "cloudbridge.exe"
 #ifndef PayloadExe
 #define PayloadExe "..\target\release\cloudbridge.exe"
 #endif
-; After publishing to the official stores, paste your store IDs below so browsers
-; auto-prompt to enable the extension on next launch via documented external registry keys:
-#define ChromeStoreExtId ""
-#define EdgeStoreExtId ""
 
 [Setup]
 #ifdef SmokeTest
@@ -76,22 +72,52 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Root: HKCU; Subkey: "Software\Classes\magnet"; ValueType: string; ValueName: ""; ValueData: "URL:Magnet Protocol"; Flags: uninsdeletekey; Tasks: magnetproto
 Root: HKCU; Subkey: "Software\Classes\magnet"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Flags: uninsdeletekey; Tasks: magnetproto
 Root: HKCU; Subkey: "Software\Classes\magnet\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" capture ""%1"""; Flags: uninsdeletekey; Tasks: magnetproto
-#if ChromeStoreExtId != ""
-Root: HKCU; Subkey: "Software\Google\Chrome\Extensions\{#ChromeStoreExtId}"; ValueType: string; ValueName: "update_url"; ValueData: "https://clients2.google.com/service/update2/crx"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\BraveSoftware\Brave-Browser\Extensions\{#ChromeStoreExtId}"; ValueType: string; ValueName: "update_url"; ValueData: "https://clients2.google.com/service/update2/crx"; Flags: uninsdeletekey
-#endif
-#if EdgeStoreExtId != ""
-Root: HKCU; Subkey: "Software\Microsoft\Edge\Extensions\{#EdgeStoreExtId}"; ValueType: string; ValueName: "update_url"; ValueData: "https://edge.microsoft.com/extensionwebstorebase/v1/crx"; Flags: uninsdeletekey
-#endif
+
 
 [Run]
-Filename: "wscript.exe"; Parameters: """{app}\Start-CloudBridge-Hidden.vbs"""; WorkingDir: "{app}"; Description: "Launch CloudBridge Download Manager now"; Flags: nowait postinstall skipifsilent
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\Setup-Browser-Extensions.ps1"""; WorkingDir: "{app}"; Description: "Open browser extension setup wizard (Chrome, Edge, Brave, Opera, Firefox)"; Flags: nowait postinstall skipifsilent
+Filename: "wscript.exe"; Parameters: """{app}\Start-CloudBridge-Hidden.vbs"""; WorkingDir: "{app}"; Description: "Launch CloudBridge and check the extension in Chrome if installed"; Flags: postinstall skipifsilent; AfterInstall: ShowChromeSetup
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\Setup-Browser-Extensions.ps1"""; WorkingDir: "{app}"; Description: "Open the manual browser setup wizard (other browsers or troubleshooting)"; Flags: nowait postinstall skipifsilent unchecked
 
 #endif
 
 [Code]
 #ifndef SmokeTest
+procedure ShowChromeSetup();
+var
+  Browser, Url, Body: String;
+  Request: Variant;
+  I, Code, StatusCode: Integer;
+  Ready: Boolean;
+begin
+  Browser := ExpandConstant('{localappdata}\Google\Chrome\Application\chrome.exe');
+  if not FileExists(Browser) then Browser := ExpandConstant('{pf64}\Google\Chrome\Application\chrome.exe');
+  if not FileExists(Browser) then Browser := ExpandConstant('{pf32}\Google\Chrome\Application\chrome.exe');
+  if not FileExists(Browser) then Exit;
+  Url := 'http://127.0.0.1:8787/chrome-setup';
+  Ready := False;
+  for I := 1 to 24 do
+  begin
+    try
+      Request := CreateOleObject('WinHttp.WinHttpRequest.5.1');
+      Request.SetTimeouts(500, 500, 500, 500);
+      Request.SetProxy(1);
+      Request.Open('GET', Url, False);
+      Request.Option[6] := False;
+      Request.Send();
+      StatusCode := Request.Status;
+      Body := Request.ResponseText;
+      Ready := (StatusCode = 200) and (Pos('cloudbridge-ready', Body) > 0);
+    except
+      Ready := False;
+    end;
+    if Ready then Break;
+    Sleep(250);
+  end;
+  if Ready then
+    if ExecAsOriginalUser(Browser, Url, '', SW_SHOWNORMAL, ewNoWait, Code) then Exit;
+  MsgBox('Exit older CloudBridge copies from the tray, start this installation and open ' + Url + ' in Chrome.', mbInformation, MB_OK);
+end;
+
 // Let Inno Setup's Restart Manager handle files in use during upgrades.
 // Stop only the executable in this installation after uninstall is confirmed.
 procedure StopInstalledApp();
@@ -125,6 +151,7 @@ begin
       begin
         DeleteFile(RoamingData + '\config.toml');
         DeleteFile(LocalData + '\jobs.json');
+        DeleteFile(LocalData + '\jobs.json.bak');
         DeleteFile(LocalData + '\host_profiles.json');
         DeleteFile(RoamingData + '\jobs.json');
         DeleteFile(RoamingData + '\host_profiles.json');
@@ -133,3 +160,5 @@ begin
   end;
 end;
 #endif
+
+

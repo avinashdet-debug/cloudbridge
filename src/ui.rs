@@ -1,6 +1,6 @@
 use crate::cache::ChunkCache;
 use crate::cloud::{
-    bench_endpoints, list_github_releases, list_github_runs, submit_github_job, CloudJobRequest,
+    bench_endpoints, list_github_releases, list_github_runs,
 };
 use crate::config::AppConfig;
 use crate::downloader::{
@@ -35,6 +35,7 @@ struct UiState {
     cache: ChunkCache,
     client: Arc<RwLock<Client>>,
     limiter: Arc<SpeedLimiter>,
+    queue_store: Arc<tokio::sync::Mutex<crate::queue::QueueStore>>,
     jobs: Arc<RwLock<Vec<TrackedJob>>>,
     handles: Arc<RwLock<HashMap<String, ProgressHandle>>>,
     /// Session headers kept strictly in memory (never written to jobs.json on disk).
@@ -193,19 +194,11 @@ struct PullManifestReq {
 }
 
 #[derive(Debug, Deserialize)]
-struct CloudSubmitReq {
-    source_url: String,
-    output_name: Option<String>,
-    chunk_size_mb: Option<u32>,
-    zstd_level: Option<i32>,
-    extract_subpath: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
 struct SettingsUpdateReq {
     concurrency: Option<usize>,
     auto_concurrency: Option<bool>,
     auto_qos: Option<bool>,
+    auto_mirrors: Option<bool>,
     tail_hedging: Option<bool>,
     clipboard_watch: Option<bool>,
     speed_limit_mbps: Option<f64>,
@@ -294,7 +287,7 @@ pub async fn serve_ui(
 ) -> Result<()> {
     cache.ensure_dirs()?;
     let jobs_path = cfg.jobs_state_path();
-    let initial_jobs = load_persisted_jobs(&jobs_path);
+    let (queue_store, initial_jobs) = load_persisted_jobs(&jobs_path);
     let limiter = SpeedLimiter::new(cfg.speed_limit_mbps);
 
     let initial_client = build_http_client_with_proxy(Some(&cfg.proxy_url))
@@ -307,6 +300,7 @@ pub async fn serve_ui(
         cache,
         client: Arc::new(RwLock::new(initial_client)),
         limiter,
+        queue_store: Arc::new(tokio::sync::Mutex::new(queue_store)),
         jobs: Arc::new(RwLock::new(initial_jobs)),
         handles: Arc::new(RwLock::new(HashMap::new())),
         session_headers: Arc::new(RwLock::new(HashMap::new())),
@@ -349,6 +343,7 @@ pub async fn serve_ui(
 
     let app = Router::new()
         .route("/", get(index_html))
+        .route("/chrome-setup", get(|| async { Html(include_str!("chrome-setup.html")) }))
         .route("/confirm", get(confirm_html))
         .route("/remote", get(remote_html))
         .route("/api/health", get(api_health))
@@ -371,7 +366,6 @@ pub async fn serve_ui(
         .route("/api/pending/{id}/start", post(api_pending_start))
         .route("/api/open-app", post(api_open_app))
         .route("/api/pull", post(api_pull))
-        .route("/api/cloud/submit", post(api_cloud_submit))
         .route("/api/cloud/jobs", get(api_cloud_jobs))
         .route("/api/jobs", get(api_jobs))
         .route("/api/jobs/clear-completed", post(api_jobs_clear_completed))
@@ -431,38 +425,29 @@ pub async fn serve_ui(
     Ok(())
 }
 
-fn load_persisted_jobs(path: &PathBuf) -> Vec<TrackedJob> {
-    if !path.exists() {
-        return Vec::new();
-    }
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    let Ok(mut jobs) = serde_json::from_str::<Vec<TrackedJob>>(&raw) else {
-        return Vec::new();
-    };
-    // Any job left "running" before restart is safely marked "paused" for instant resume.
+fn load_persisted_jobs(path: &std::path::Path) -> (crate::queue::QueueStore, Vec<TrackedJob>) {
+    let (store, mut jobs) = crate::queue::QueueStore::load::<TrackedJob>(path);
     for j in &mut jobs {
-        if j.status == "running" {
+        if j.status == "running" || (store.warning.is_some()
+            && matches!(j.status.as_str(), "queued" | "scheduled" | "failed")) {
             j.status = "paused".to_string();
             j.speed_mbps = 0.0;
             j.eta_secs = None;
-            j.message = "Interrupted on restart — click Resume".to_string();
+            j.message = "Recovered after restart. Review and resume when ready.".to_string();
         }
     }
-    jobs
+    (store, jobs)
 }
 
 async fn persist_jobs(state: &UiState) {
-    let path = { state.cfg.read().await.jobs_state_path() };
+    // Serialize before taking the snapshot so an older task cannot win the final write.
+    let mut store = state.queue_store.clone().lock_owned().await;
+    let path = state.cfg.read().await.jobs_state_path();
     let jobs = state.jobs.read().await.clone();
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-    }
-    if let Ok(json) = serde_json::to_string_pretty(&jobs) {
-        let _ = write_atomic(&path, json.as_bytes());
+    if let Err(err) = tokio::task::spawn_blocking(move || store.save(&path, &jobs)).await {
+        let mut store = state.queue_store.lock().await;
+        store.warning = Some(format!("Queue writer failed. Retrying. {err}"));
+        store.dirty = true;
     }
 }
 
@@ -489,6 +474,8 @@ fn spawn_scheduler_and_resume_watcher(state: UiState) {
         let mut qos_tick: u32 = 0;
         loop {
             tick.tick().await;
+            let retry_save = state.queue_store.lock().await.dirty;
+            if retry_save { persist_jobs(&state).await; }
             qos_tick = qos_tick.wrapping_add(1);
             {
                 let list = state.jobs.read().await;
@@ -906,6 +893,7 @@ async fn api_status(State(state): State<UiState>) -> Json<serde_json::Value> {
         "concurrency": cfg.concurrency,
         "auto_concurrency": cfg.auto_concurrency,
         "auto_qos": cfg.auto_qos,
+        "auto_mirrors": cfg.auto_mirrors,
         "tail_hedging": cfg.tail_hedging,
         "clipboard_watch": cfg.clipboard_watch,
         "qos_note": qos_note,
@@ -950,6 +938,7 @@ async fn api_settings_get(State(state): State<UiState>) -> Json<serde_json::Valu
         "concurrency": cfg.concurrency,
         "auto_concurrency": cfg.auto_concurrency,
         "auto_qos": cfg.auto_qos,
+        "auto_mirrors": cfg.auto_mirrors,
         "tail_hedging": cfg.tail_hedging,
         "clipboard_watch": cfg.clipboard_watch,
         "speed_limit_mbps": cfg.speed_limit_mbps,
@@ -996,6 +985,7 @@ async fn api_settings_set(
                 let _ = state.qos.try_write().map(|mut q| q.reset());
             }
         }
+        if let Some(enabled) = req.auto_mirrors { cfg.auto_mirrors = enabled; }
         if let Some(th) = req.tail_hedging {
             cfg.tail_hedging = th;
         }
@@ -1127,6 +1117,7 @@ async fn api_settings_set(
             "concurrency": snapshot.concurrency,
             "auto_concurrency": snapshot.auto_concurrency,
             "auto_qos": snapshot.auto_qos,
+            "auto_mirrors": snapshot.auto_mirrors,
             "tail_hedging": snapshot.tail_hedging,
             "clipboard_watch": snapshot.clipboard_watch,
             "speed_limit_mbps": snapshot.speed_limit_mbps,
@@ -1193,6 +1184,7 @@ async fn api_bench(State(state): State<UiState>) -> Json<serde_json::Value> {
 }
 
 async fn api_jobs(State(state): State<UiState>) -> Json<serde_json::Value> {
+    let queue_warning = state.queue_store.lock().await.warning.clone();
     let jobs = state.jobs.read().await.clone();
     let total_speed_mbps: f64 = jobs
         .iter()
@@ -1219,6 +1211,7 @@ async fn api_jobs(State(state): State<UiState>) -> Json<serde_json::Value> {
 
     Json(serde_json::json!({
         "jobs": jobs,
+        "queue_warning": queue_warning,
         "summary": {
             "total_speed_mbps": total_speed_mbps,
             "active_threads": active_threads,
@@ -1444,6 +1437,7 @@ async fn spawn_direct_job(
         job_limiter: Some(job_limiter.clone()),
         auto_rename_on_conflict: cfg.on_conflict == "auto_rename",
         initial_threads_hint,
+        auto_mirrors: cfg.auto_mirrors && cfg.proxy_url.trim().is_empty(),
         tail_hedging: cfg.tail_hedging,
     };
 
@@ -1548,8 +1542,10 @@ async fn spawn_direct_job(
                         j.hash_status = rep.hash_status.clone();
                         j.etag = rep.etag.clone();
                         j.tuning_note = rep.tuning_note;
-                        if rep.used_parallel_ranges && rep.downloaded_bytes >= 512 * 1024 {
-                            profile_sample = Some((rep.chunks_total.min(concurrency).max(1), rep.effective_mbps));
+                        if rep.used_parallel_ranges && rep.downloaded_bytes >= 512 * 1024
+                            && !progress.multi_source.load(Ordering::Relaxed) {
+                            let target = progress.active_threads_target.load(Ordering::Relaxed);
+                            profile_sample = Some((target.min(rep.chunks_total).min(concurrency).max(1), rep.effective_mbps));
                         }
                         completed_hash_ok = rep.hash_status != "mismatch";
                         completed_file_to_extract = Some(rep.output_path);
@@ -2392,6 +2388,7 @@ async fn api_pull(
         job_limiter: None,
         auto_rename_on_conflict: false,
         initial_threads_hint: None,
+        auto_mirrors: false,
         tail_hedging: false,
     };
     let manifest_src = req.manifest.trim().to_string();
@@ -2921,7 +2918,11 @@ async fn api_job_update_url(
         if let Ok(raw) = std::fs::read_to_string(&state_path) {
             if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw) {
                 if let Some(obj) = val.as_object_mut() {
-                    obj.insert("url".to_string(), serde_json::Value::String(new_url.clone()));
+                    // Validators are scoped to a URL. Only reuse ranges across
+                    // changed URLs when a file digest will be checked.
+                    if obj.get("expected_sha256").and_then(|v| v.as_str()).is_some() {
+                        obj.insert("url".to_string(), serde_json::Value::String(new_url.clone()));
+                    }
                     if let Ok(updated) = serde_json::to_string(&val) {
                         let _ = write_atomic(&state_path, updated.as_bytes());
                     }
@@ -3300,38 +3301,6 @@ async fn api_open_downloads(State(state): State<UiState>) -> impl IntoResponse {
         let _ = open::that(&dl_dir);
     }
     (StatusCode::OK, Json(serde_json::json!({ "ok": true })))
-}
-
-async fn api_cloud_submit(
-    State(state): State<UiState>,
-    Json(req): Json<CloudSubmitReq>,
-) -> impl IntoResponse {
-    let src_url = req.source_url.trim().to_string();
-    if !src_url.starts_with("http://") && !src_url.starts_with("https://") {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "ok": false, "error": "Enter a valid http/https URL" })),
-        );
-    }
-    let cfg = state.cfg.read().await.clone();
-    let job = CloudJobRequest {
-        source_url: src_url,
-        output_name: req.output_name.filter(|s| !s.trim().is_empty()),
-        chunk_size_mb: req.chunk_size_mb.unwrap_or(16),
-        zstd_level: req.zstd_level.unwrap_or(6),
-        extract_subpath: req.extract_subpath.filter(|s| !s.trim().is_empty()),
-    };
-    let client = http_client(&state).await;
-    match submit_github_job(&client, &cfg, &job).await {
-        Ok(url) => (
-            StatusCode::OK,
-            Json(serde_json::json!({ "ok": true, "actions_url": url })),
-        ),
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
-        ),
-    }
 }
 
 async fn api_cloud_jobs(State(state): State<UiState>) -> Json<serde_json::Value> {
